@@ -1,0 +1,13 @@
+/target
+build.log
+.DS_Store
+Thumbs.db
+*.pdb
+.idea/
+.vscode/
+
+# The built `tools/bin/fxc.exe` shim is committed on purpose — `.cargo/config.toml`
+# points GPUI_FXC_PATH at it so the project builds without the Windows SDK.
+/tools/bin/*.pdb
+/tools/fxc-shim/bin/
+/tools/fxc-shim/obj/

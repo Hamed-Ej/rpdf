@@ -1,0 +1,11 @@
+# Build-time environment for the workspace.
+#
+# GPUI's D3D11 renderer compiles its HLSL shaders with `fxc.exe`, which normally
+# ships only in the Windows SDK. `tools/bin/fxc.exe` is a user-level shim (see
+# tools/fxc-shim) that drives the shader compiler built into Windows itself, so
+# this repository builds without installing the SDK.
+#
+# Cargo does not override variables that are already set, so a machine with the
+# real SDK can simply export its own `GPUI_FXC_PATH`.
+[env]
+GPUI_FXC_PATH = { value = "tools/bin/fxc.exe", relative = true }

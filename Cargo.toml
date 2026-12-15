@@ -1,0 +1,38 @@
+[package]
+name = "rpdf"
+version = "0.1.0"
+edition = "2024"
+description = "A minimal, modern PDF reader built with GPUI"
+license = "MIT"
+authors = ["hamed"]
+
+[dependencies]
+gpui = "0.3"
+gpui_platform = "0.3"
+hayro = "0.10"
+anyhow = "1"
+
+# Lets the window blend into the app's own title bar on Windows 11: see src/platform.rs.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# Faster debug builds: dependencies are optimized, the app itself stays debuggable.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+opt-level = 3
+
+[profile.release.package."*"]
+opt-level = 3
+
+[lints.rust]
+# MinGW's linker warns that GPUI's resource manifest duplicates one it already has.
+# The merged manifest is correct: the app comes up per-monitor DPI aware.
+linker_messages = "allow"

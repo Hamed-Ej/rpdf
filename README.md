@@ -1,5 +1,63 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# Rpdf
+# rpdf
 
-Created in [T3 Code](https://t3.codes).
+A minimal, modern PDF reader in Rust, built with [GPUI](https://gpui.rs) and [hayro](https://github.com/LaurenzV/hayro).
+
+No WebView, no bundled Chromium, no system PDF libraries — just a native GPU-rendered window and a pure-Rust PDF rasterizer.
+
+## Status
+
+Early scaffold: opens a PDF, renders pages continuously with lazy background rasterization, fit-width zoom, keyboard navigation, a frameless window whose header is the title bar, and light/dark palettes that follow the OS.
+
+The full roadmap lives in [PLAN.md](PLAN.md).
+
+## Run
+
+```powershell
+cargo run                      # or: cargo run -- path/to/file.pdf
+```
+
+Then press `Ctrl+O` (or click **Open**) and pick a PDF.
+
+> **Windows builds.** This project builds with either the MSVC or the GNU Rust
+> toolchain. On machines without the Visual C++ build tools, install the MinGW
+> toolchain (`x86_64-pc-windows-gnu`) with rustup and a GCC in `PATH` — no admin
+> rights required. `rust-toolchain.toml` pins the stable channel, so `cargo` picks
+> up whichever toolchain rustup defaults to.
+>
+> GPUI's D3D11 renderer also compiles HLSL at build time with the Windows SDK's
+> `fxc.exe`, and the SDK is a multi-gigabyte, admin-only install. `tools/bin/fxc.exe`
+> is a small shim that drives the shader compiler Windows already ships, and
+> `.cargo/config.toml` points `GPUI_FXC_PATH` at it, so no SDK is needed. Rebuild
+> the shim with `tools/setup.ps1` (needs the .NET SDK 10+) if it ever goes stale.
+
+### Shortcuts
+
+| Key | Action |
+|---|---|
+| `Ctrl+O` | Open a PDF |
+| `←` / `→`, `↑` / `↓` | Previous / next page |
+| `Ctrl+=`, `Ctrl+-` | Zoom in / out |
+| `Ctrl+0` | Reset zoom |
+
+## Stack
+
+- [GPUI](https://gpui.rs) — Zed's GPU-accelerated UI framework (`gpui` 0.3, `gpui_platform` 0.3)
+- [hayro](https://github.com/LaurenzV/hayro) — pure-Rust PDF parser and rasterizer
+
+## Layout
+
+```
+src/
+├── main.rs        entry point
+├── app.rs         window setup
+├── platform.rs    Windows window polish (no system outline)
+├── theme.rs       light/dark palette
+├── document.rs    PDF open + background page rendering
+└── ui/reader.rs   reader view, layout, actions
+
+tools/
+├── setup.ps1      rebuilds the fxc shim
+└── fxc-shim/      `fxc.exe` replacement for machines without the Windows SDK
+```
