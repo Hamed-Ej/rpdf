@@ -167,6 +167,8 @@ impl ReaderView {
             KeyBinding::new("up", PrevPage, Some("Rpdf")),
             KeyBinding::new("ctrl-=", ZoomIn, Some("Rpdf")),
             KeyBinding::new("ctrl-+", ZoomIn, Some("Rpdf")),
+            // Some layouts report the shifted key as `=` with shift still set.
+            KeyBinding::new("ctrl-shift-=", ZoomIn, Some("Rpdf")),
             KeyBinding::new("ctrl--", ZoomOut, Some("Rpdf")),
             KeyBinding::new("ctrl-0", ResetZoom, Some("Rpdf")),
         ]);
@@ -293,7 +295,8 @@ impl ReaderView {
             return;
         };
 
-        // Keep the reader at the same distance into the current page.
+        // Keep the reader at the same fraction of the current page. The
+        // distance into the page is in old pixels, so it scales with the page.
         let anchor = tab.page;
         let before = layout(tab, width);
         let into_page = tab.offset - before.tops.get(anchor).copied().unwrap_or(0.0);
@@ -301,10 +304,14 @@ impl ReaderView {
         tab.zoom = zoom.clamp(0.25, 6.0);
 
         let after = layout(tab, width);
-        let top = after.tops.get(anchor).copied().unwrap_or(0.0);
+        let ratio = after.scale / before.scale.max(0.000_1);
+        let target = after.tops.get(anchor).copied().unwrap_or(0.0) + into_page * ratio;
         tab.content_height = after.total + PILL_CLEARANCE;
-        tab.jump_to(top + into_page);
-        self.start_scrolling(cx);
+        tab.target = target.clamp(0.0, tab.max_offset());
+        // Zoom is not a scroll: the layout is already at the new scale, so an
+        // eased offset would read as a slide on top of the zoom.
+        tab.offset = tab.target;
+        self.scrolling = false;
         cx.notify();
     }
 
@@ -795,17 +802,30 @@ impl ReaderView {
                 .unwrap_or((612.0, 792.0));
             let card_w = base_w * scale;
 
-            let body: AnyElement = match self.tabs[active].cache.get(&(index, scale_bucket(scale)))
-            {
-                Some(image) => img(image.clone())
-                    .w(px(card_w))
-                    .h(px(card_h))
-                    .into_any_element(),
-                _ => div()
-                    .w(px(card_w))
-                    .h(px(card_h))
-                    .bg(theme.skeleton)
-                    .into_any_element(),
+            let body: AnyElement = {
+                let bucket = scale_bucket(scale);
+                let cache = &self.tabs[active].cache;
+                let cached = cache.get(&(index, bucket)).or_else(|| {
+                    // Keep the previous raster on screen while the new scale
+                    // renders. A slightly stretched page beats the blank flash
+                    // that a skeleton on every zoom step produces.
+                    cache
+                        .iter()
+                        .filter(|((page, _), _)| *page == index)
+                        .min_by_key(|((_, other), _)| (*other).abs_diff(bucket))
+                        .map(|(_, image)| image)
+                });
+                match cached {
+                    Some(image) => img(image.clone())
+                        .w(px(card_w))
+                        .h(px(card_h))
+                        .into_any_element(),
+                    None => div()
+                        .w(px(card_w))
+                        .h(px(card_h))
+                        .bg(theme.skeleton)
+                        .into_any_element(),
+                }
             };
 
             pages.push(
