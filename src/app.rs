@@ -1,19 +1,39 @@
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use gpui::*;
 
 use crate::ui::reader::ReaderView;
 
+/// Geist, bundled in `assets/fonts` so the chrome does not inherit the system UI
+/// font. Registered before any window opens; `theme::FONT_FAMILY` names it.
+fn register_fonts(cx: &mut App) {
+    let fonts: Vec<Cow<'static, [u8]>> = vec![
+        Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Geist-SemiBold.ttf")),
+    ];
+
+    if let Err(err) = cx.text_system().add_fonts(fonts) {
+        eprintln!("rpdf: could not register the bundled font: {err}");
+    }
+}
+
 pub fn run() {
     // `rpdf path/to/file.pdf` opens a document on launch.
     let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
 
     gpui_platform::application().run(move |cx: &mut App| {
+        register_fonts(cx);
+
         let bounds = Bounds::centered(None, size(px(1180.0), px(860.0)), cx);
 
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(720.0), px(520.0))),
+                // Acrylic behind the chrome; the canvas keeps it subtle.
+                window_background: WindowBackgroundAppearance::Blurred,
                 titlebar: Some(TitlebarOptions {
                     title: Some("rpdf".into()),
                     appears_transparent: true,

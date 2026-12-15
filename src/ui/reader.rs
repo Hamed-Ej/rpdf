@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::*;
 
 use crate::document::Document;
-use crate::theme::Theme;
+use crate::theme::{self, Theme};
 
 actions!(
     rpdf,
@@ -14,13 +14,13 @@ actions!(
 );
 
 /// Horizontal breathing room around the page, in CSS pixels.
-const PAGE_GUTTER: f32 = 48.0;
+const PAGE_GUTTER: f32 = 56.0;
 /// Vertical gap between stacked pages, in CSS pixels.
-const PAGE_GAP: f32 = 24.0;
+const PAGE_GAP: f32 = 28.0;
 /// Height of the top chrome, in CSS pixels. Also the window's title bar.
-const HEADER_HEIGHT: f32 = 48.0;
-/// Rough height reserved for the floating pill overlay.
-const CHROME_RESERVE: f32 = HEADER_HEIGHT + 72.0;
+const HEADER_HEIGHT: f32 = 44.0;
+/// Extra scrollable space under the last page so it can clear the pill.
+const PILL_CLEARANCE: f32 = 88.0;
 /// How many rasterized pages to keep in memory.
 const CACHE_LIMIT: usize = 24;
 
@@ -267,37 +267,47 @@ impl ReaderView {
             .justify_between()
             .h(px(HEADER_HEIGHT))
             .flex_none()
-            .pl(px(16.0))
-            .bg(theme.canvas)
+            .pl(px(18.0))
+            .bg(theme.glass)
+            .border_b_1()
+            .border_color(theme.hairline)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(px(10.0))
                     .h_full()
                     .flex_1()
+                    .overflow_hidden()
                     // The left side of the header doubles as the title bar.
                     .window_control_area(WindowControlArea::Drag)
                     .child(
                         div()
-                            .text_sm()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .flex_none()
+                            .text_size(px(theme::TEXT_WORDMARK))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.ink)
+                            // The accent appears exactly once in the chrome at rest.
+                            .child(div().size(px(6.0)).rounded_full().bg(theme.accent))
                             .child("rpdf"),
                     )
                     .children(has_doc.then(|| {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(12.0))
-                            .child(div().w(px(1.0)).h(px(14.0)).bg(theme.hairline))
+                            .gap(px(10.0))
+                            .overflow_hidden()
+                            .child(div().w(px(1.0)).h(px(12.0)).flex_none().bg(theme.hairline))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(theme::TEXT_LABEL))
                                     .text_color(theme.muted)
-                                    .max_w(px(420.0))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .child(title),
                             )
                     })),
@@ -306,14 +316,18 @@ impl ReaderView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(6.0))
                     .h_full()
+                    .pr(px(4.0))
                     .children(has_doc.then(|| {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
-                            .child(control_button(
+                            .h(px(26.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.hairline)
+                            .child(chip_button(
                                 "zoom-out",
                                 "−",
                                 theme,
@@ -321,13 +335,13 @@ impl ReaderView {
                                     this.set_zoom(this.zoom / 1.15, window, cx)
                                 }),
                             ))
-                            .child(control_button(
+                            .child(chip_button(
                                 "zoom-reset",
                                 format!("{:.0}%", self.zoom * 100.0),
                                 theme,
                                 cx.listener(|this, _, window, cx| this.set_zoom(1.0, window, cx)),
                             ))
-                            .child(control_button(
+                            .child(chip_button(
                                 "zoom-in",
                                 "+",
                                 theme,
@@ -342,7 +356,7 @@ impl ReaderView {
                         theme,
                         cx.listener(|this, _, window, cx| this.pick_file(window, cx)),
                     ))
-                    .child(div().w(px(1.0)).h(px(16.0)).mx(px(6.0)).bg(theme.hairline))
+                    .child(div().w(px(1.0)).h(px(14.0)).mx(px(4.0)).bg(theme.hairline))
                     .child(window_controls(theme)),
             )
     }
@@ -354,7 +368,7 @@ impl ReaderView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let width = window.bounds().size.width.as_f32();
-        let height = (window.bounds().size.height.as_f32() - CHROME_RESERVE).max(120.0);
+        let height = (window.bounds().size.height.as_f32() - HEADER_HEIGHT).max(120.0);
 
         let Some(doc) = self.doc.clone() else {
             return div()
@@ -422,9 +436,11 @@ impl ReaderView {
                         div()
                             .w(px(card_w))
                             .h(px(card_h))
-                            .rounded(px(3.0))
+                            .rounded(px(4.0))
                             .overflow_hidden()
                             .bg(theme.paper)
+                            .border_1()
+                            .border_color(theme.hairline)
                             .shadow_lg()
                             .child(body),
                     )
@@ -432,8 +448,11 @@ impl ReaderView {
             );
         }
 
-        let top_spacer = (tops[first] - PAGE_GAP).max(0.0);
-        let bottom_spacer = (total - (tops[last] + heights[last] + PAGE_GAP)).max(0.0);
+        // The first page must sit `PAGE_GUTTER` from the top even when the list
+        // is virtualized; each card carries its own trailing gap.
+        let top_spacer = tops[first].max(0.0);
+        let bottom_spacer =
+            (total - (tops[last] + heights[last] + PAGE_GAP)).max(0.0) + PILL_CLEARANCE;
 
         div()
             .id("page-canvas")
@@ -461,9 +480,8 @@ impl ReaderView {
             .flex()
             .items_center()
             .gap(px(2.0))
-            .px(px(6.0))
-            .py(px(5.0))
-            .bg(theme.surface)
+            .p(px(4.0))
+            .bg(theme.glass)
             .border_1()
             .border_color(theme.hairline)
             .rounded_full()
@@ -479,9 +497,10 @@ impl ReaderView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
-                    .px(px(12.0))
-                    .text_xs()
+                    .gap(px(4.0))
+                    .px(px(10.0))
+                    .text_size(px(theme::TEXT_PAGE))
+                    .font_features(tabular_numerals())
                     .font_weight(FontWeight::MEDIUM)
                     .child(div().text_color(theme.accent).child(if count == 0 {
                         "—".to_string()
@@ -516,6 +535,7 @@ impl Render for ReaderView {
             .size_full()
             .bg(theme.canvas)
             .text_color(theme.ink)
+            .font_family(crate::theme::FONT_FAMILY)
             .key_context("Rpdf")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::next_page))
@@ -537,13 +557,15 @@ impl Render for ReaderView {
                         .justify_center()
                         .child(
                             div()
+                                .mt(px(12.0))
                                 .px(px(14.0))
-                                .py(px(8.0))
-                                .bg(theme.surface)
+                                .py(px(9.0))
+                                .bg(theme.glass)
                                 .border_1()
                                 .border_color(theme.hairline)
-                                .rounded_md()
-                                .text_xs()
+                                .rounded_full()
+                                .shadow_lg()
+                                .text_size(px(theme::TEXT_LABEL))
                                 .text_color(theme.danger)
                                 .child(error),
                         ),
@@ -568,6 +590,11 @@ fn scale_bucket(scale: f32) -> i32 {
     (scale * 100.0).round() as i32
 }
 
+/// Tabular figures, so a changing page count or zoom does not jitter.
+fn tabular_numerals() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
+}
+
 fn control_button(
     id: &'static str,
     label: impl IntoElement,
@@ -581,12 +608,38 @@ fn control_button(
         .justify_center()
         .h(px(28.0))
         .min_w(px(30.0))
-        .px(px(8.0))
-        .rounded_md()
-        .text_xs()
+        .px(px(9.0))
+        .rounded_full()
+        .text_size(px(theme::TEXT_LABEL))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(theme.muted)
         .cursor_pointer()
-        .hover(move |style| style.bg(theme.surface_hover).text_color(theme.ink))
+        .hover(move |style| style.bg(theme.hover).text_color(theme.ink))
+        .on_click(on_click)
+        .child(label)
+}
+
+/// A borderless control inside the zoom capsule.
+fn chip_button(
+    id: &'static str,
+    label: impl IntoElement,
+    theme: Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h_full()
+        .min_w(px(26.0))
+        .px(px(8.0))
+        .rounded_full()
+        .text_size(px(theme::TEXT_LABEL))
+        .font_features(tabular_numerals())
+        .text_color(theme.muted)
+        .cursor_pointer()
+        .hover(move |style| style.bg(theme.hover).text_color(theme.ink))
         .on_click(on_click)
         .child(label)
 }
@@ -603,13 +656,13 @@ fn pill_button(
         .flex()
         .items_center()
         .justify_center()
-        .size(px(26.0))
+        .size(px(28.0))
         .rounded_full()
-        .text_sm()
+        .text_size(px(15.0))
         .text_color(if enabled { theme.ink } else { theme.muted })
         .when(enabled, |this| {
             this.cursor_pointer()
-                .hover(move |style| style.bg(theme.surface_hover))
+                .hover(move |style| style.bg(theme.hover))
                 .on_click(on_click)
         })
         .child(label)
@@ -651,7 +704,7 @@ fn win_control(
             if is_close {
                 style.bg(rgb(0xe81123)).text_color(rgb(0xffffff))
             } else {
-                style.bg(theme.surface_hover).text_color(theme.ink)
+                style.bg(theme.hover).text_color(theme.ink)
             }
         })
         .child(glyph)
@@ -662,40 +715,53 @@ fn empty_state(theme: Theme, cx: &mut Context<ReaderView>) -> impl IntoElement {
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(18.0))
+        .gap(px(24.0))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(9.0))
                 .child(
                     div()
-                        .text_lg()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_size(px(19.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.ink)
-                        .child("Nothing open"),
+                        .child(div().size(px(8.0)).rounded_full().bg(theme.accent))
+                        .child("rpdf"),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(theme::TEXT_LABEL))
                         .text_color(theme.muted)
-                        .child("Open a PDF from disk to start reading"),
+                        .child("Open a PDF to start reading"),
                 ),
         )
         .child(
             div()
                 .id("empty-open")
-                .px(px(14.0))
-                .py(px(7.0))
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .h(px(34.0))
+                .px(px(16.0))
                 .rounded_full()
-                .bg(theme.ink)
-                .text_xs()
+                .bg(theme.accent)
+                .text_size(px(theme::TEXT_LABEL))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.canvas)
+                .text_color(theme.accent_ink)
                 .cursor_pointer()
-                .hover(|style| style.opacity(0.85))
+                .hover(|style| style.opacity(0.9))
                 .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx)))
-                .child("Open PDF"),
+                .child("Open a PDF")
+                .child(
+                    div()
+                        .opacity(0.65)
+                        .text_size(px(theme::TEXT_CAPTION))
+                        .child("Ctrl O"),
+                ),
         )
 }

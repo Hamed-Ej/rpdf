@@ -1,0 +1,188 @@
+# rpdf — v2 design
+
+The design brief that came out of the interview, written down so the code has
+something to be measured against. Where this file and the code disagree, this
+file is wrong until it is updated.
+
+## 1. Direction
+
+**Soft glass, quiet paper.** The document is the object; everything else is a
+translucent layer hovering over it. Chrome is cool glass, the page is warm
+paper, and a single indigo accent appears only where the reader is looking.
+
+What v1 got wrong: it read as a scaffold (flat opaque bar, one floating pill,
+default system type) and had no signature. v2 fixes identity through three
+things — the material (glass), the typeface (**Geist**, bundled), and the
+indigo accent — rather than through decoration.
+
+## 2. Reading model
+
+Continuous vertical scroll, fit-width by default. One tall column of pages with
+a fixed gutter between them, like a well-set document. No pagination mode in v2.
+
+## 3. Layout
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│  rpdf ── filename.pdf        −  100%  +   Open       ─ □ ✕    │  header, 44px, glass
+├────────┬─────────────────────────────────────────────────────┤
+│ ▛▀▀▀▜  │                                                     │
+│ ▙▄▄▄▟1 │                    ┌─────────────┐                  │
+│ ▛▀▀▀▜  │                    │             │                  │
+│ ▙▄▄▄▟2 │                    │    page     │                  │  canvas
+│ ▛▀▀▀▜  │                    │             │                  │
+│ ▙▄▄▄▟3 │                    └─────────────┘                  │
+│        │                        ‹ 3 / 862 ›                  │  pill, floats
+└────────┴─────────────────────────────────────────────────────┘
+  rail, 180px, glass overlay — does not reflow the page
+```
+
+- The **header** is still the window's title bar: the left half is the drag
+  area, the right end carries min/max/close.
+- The **rail** overlays the canvas rather than pushing it, so opening it never
+  re-lays-out the page you are reading.
+- The **pill** sits 20 px above the bottom edge, centred, and is the only chrome
+  that stays visible while reading.
+
+## 4. Materials and colour
+
+Glass = a translucent surface + 1 px hairline + a soft shadow, layered over the
+document. Tokens carry alpha, so the same names work over a white page and over
+the dark canvas.
+
+| Token | Dark | Light |
+|---|---|---|
+| `canvas` | `#0E0E10` | `#F4F4F2` |
+| `glass` | `#141418 / 72%` | `#FFFFFF / 76%` |
+| `glass_strong` | `#1B1B21 / 88%` | `#FFFFFF / 92%` |
+| `hairline` | `#FFFFFF / 9%` | `#000000 / 8%` |
+| `ink` | `#F4F4F5` | `#18181B` |
+| `muted` | `#8A8A93` | `#71717A` |
+| `accent` | `#818CF8` | `#4F46E5` |
+| `accent_soft` | `#818CF8 / 22%` | `#4F46E5 / 14%` |
+| `skeleton` | `#1F1F23` | `#E9E9E7` |
+
+Indigo is the only hue. It marks: the current page number, the active thumbnail,
+the search hit, the text selection. Nothing else.
+
+The window itself is **subtle acrylic** (`WindowBackgroundAppearance::Blurred`)
+so the desktop tints the gutters at low strength, while the paper stays fully
+opaque. If the platform refuses it, the app falls back to the solid canvas with
+no visual difference in the page area — the glass chrome does the identity work.
+
+## 5. Typography
+
+Geist, bundled in `assets/fonts` (OFL, latin subset, weights 400/500/600).
+Glyphs outside the subset fall back through the system font stack, so Persian
+or CJK filenames still render.
+
+| Role | Size | Weight | Notes |
+|---|---|---|---|
+| Wordmark | 13 | 600 | `rpdf`, tracked −0.01em |
+| Filename | 12.5 | 400 | `muted`, truncated with a fade, never wraps |
+| Control label | 12.5 | 500 | `ink`, hover raises to `glass_strong` |
+| Page count / pill | 12 | 500 | tabular numerals, accent for the current page |
+| Caption | 11 | 400 | rail page numbers, hints |
+
+Numerals are tabular everywhere they change (`3 / 862`, `100%`) so nothing
+jitters while scrolling.
+
+## 6. Chrome behaviour
+
+The header and rail **fade out** while reading and return on intent:
+
+| Trigger | Result |
+|---|---|
+| Scroll starts | chrome fades out over 180 ms after 400 ms of scrolling |
+| Scrolling stops | chrome returns after 900 ms idle |
+| Pointer within 56 px of the top edge | chrome returns immediately |
+| `Ctrl+O`, `Ctrl+F`, `Ctrl+B` | chrome returns for the duration of the action |
+| Pointer leaves the window | chrome hides after 1.2 s |
+
+Opacity transitions only — no sliding, no bounce. Hidden chrome must never
+block clicks: when faded it is also `pointer-events: none` equivalent.
+
+The pill is exempt: it stays, at 88% opacity, and only fades when the header
+does *and* the pointer is far from it.
+
+## 7. Thumbnails rail
+
+- 180 px wide, glass, overlaying the left edge; toggled with `Ctrl+B` or the
+  rail button in the header.
+- Thumbnails are 132 px wide, rendered lazily at ~0.18 scale, low priority so
+  they never compete with the page the reader is on.
+- Active page: indigo 2 px marker on the left edge + page number in `accent`.
+- Click scrolls that page to the top; the rail does not close on selection.
+- Keyboard: `Ctrl+B` focuses the rail, arrows move the selection, `Enter` jumps,
+  `Esc` returns focus to the page.
+- Empty state: no rail until a document is open.
+
+## 8. Search
+
+`Ctrl+F` opens a glass bar at the top-right of the canvas (over the page, not in
+the header). Behaviour:
+
+- Type → live results; the bar shows `4 / 27` with ‹ › steppers.
+- `Enter` / `Shift+Enter` cycle hits; each hit scrolls into view and is tinted
+  with `accent_soft`; the current hit gets a 2 px accent outline.
+- `Esc` closes and clears the tint.
+- Matching is case-insensitive by default, whole-word toggle deferred.
+- Requires text extraction from hayro (see risks).
+
+## 9. Selection and copy
+
+Drag across text → selection painted with `accent_soft`; `Ctrl+C` copies the
+selected text with line breaks preserved, `Ctrl+A` selects the page, `Esc`
+clears. Double-click selects a word, triple-click a line. Selection is per page
+in v2 (no cross-page drag).
+
+## 10. Zoom
+
+- `Ctrl+=` / `Ctrl+-` step 15%; `Ctrl+0` back to fit-width.
+- `Ctrl+wheel` zooms anchored at the cursor: the PDF point under the pointer
+  stays under the pointer.
+- Header shows the percentage; a click on it cycles fit-width → fit-page → 100%.
+- Rendering stays lazy: only the visible pages re-rasterize at the new scale.
+
+## 11. Night reading
+
+One toggle (header moon icon, `Ctrl+Shift+D`) with **dim + warm**: page
+luminance multiplied to ~55%, hue shifted slightly warm, images included. Chrome
+is unaffected. Implemented as a raster post-process in `document.rs`, so the
+cached PNG already carries the treatment (toggling invalidates the cache).
+
+## 12. Persistence
+
+`%APPDATA%\rpdf\state.json`, written on close and on document change:
+
+```json
+{ "path": "C:\\...\\book.pdf", "page": 8, "zoom": 1.0, "night": false, "rail": false }
+```
+
+Restoring: the app reopens that file at that page and zoom. If the file is gone,
+the empty state appears silently. Last document only — no recents list in v2.
+
+## 13. Build order
+
+| Stage | Scope | Done when |
+|---|---|---|
+| **A. Visual system** | glass tokens, Geist applied everywhere, header + pill restyled, accent, acrylic backdrop, motion constants | every screen looks finished at 1× and 125% DPI |
+| **B. Chrome + rail** | auto-hide behaviour, glass header, thumbnails rail, `Ctrl+B`, keyboard flow | scrolling hides chrome; rail scrubs a 862-page book smoothly |
+| **C. Zoom + state** | cursor-anchored zoom, fit-width/fit-page cycle, `state.json` | reopening restores page + zoom; wheel zoom holds the cursor anchored |
+| **D. Search + selection** | text extraction, search bar, hit cycling, selection, copy | `Ctrl+F` finds a phrase in the C book and copies a paragraph |
+| **E. Night reading** | dim+warm post-process, toggle, persistence | cover art stays recognisable in night mode |
+
+## 14. Risks
+
+- **Text extraction (D).** `hayro` 0.10 is a rasterizer; search and selection
+  need glyph runs with positions. If hayro does not expose them, the fallback is
+  a second, text-only pass with `pdf-extract` (already a Rust crate), accepting
+  slightly different spacing. D is the riskiest stage and is scheduled last for
+  that reason.
+- **Acrylic backdrop.** Needs Windows 11 build 22621+; the build machine is
+  26100. Must degrade cleanly on older builds.
+- **Thumbnail memory.** 862 pages × ~34 KB PNG at 0.18 scale is ~29 MB if all
+  thumbnails are kept; the rail must evict by distance from the viewport, and
+  hold at most ~40.
+- **Auto-hide discoverability.** A hidden header hides Open/zoom. Mitigation:
+  the pill stays, and `Ctrl+O` / `Ctrl+F` always work.

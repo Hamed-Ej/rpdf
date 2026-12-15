@@ -10,7 +10,9 @@ No WebView, no bundled Chromium, no system PDF libraries — just a native GPU-r
 
 Early scaffold: opens a PDF, renders pages continuously with lazy background rasterization, fit-width zoom, keyboard navigation, a frameless window whose header is the title bar, and light/dark palettes that follow the OS.
 
-The full roadmap lives in [PLAN.md](PLAN.md).
+The v2 direction — soft glass chrome, bundled Geist, thumbnails rail, search,
+selection, night reading — is specified in [DESIGN.md](DESIGN.md); the longer
+roadmap lives in [PLAN.md](PLAN.md).
 
 ## Run
 
@@ -45,6 +47,7 @@ Then press `Ctrl+O` (or click **Open**) and pick a PDF.
 
 - [GPUI](https://gpui.rs) — Zed's GPU-accelerated UI framework (`gpui` 0.3, `gpui_platform` 0.3)
 - [hayro](https://github.com/LaurenzV/hayro) — pure-Rust PDF parser and rasterizer
+- [Geist](https://vercel.com/font) — bundled UI typeface (OFL, `assets/fonts`)
 
 ## Layout
 
@@ -57,6 +60,8 @@ src/
 ├── document.rs    PDF open + background page rendering
 └── ui/reader.rs   reader view, layout, actions
 
+assets/
+└── fonts/         Geist 400/500/600 + OFL licence
 tools/
 ├── setup.ps1      rebuilds the fxc shim
 └── fxc-shim/      `fxc.exe` replacement for machines without the Windows SDK
