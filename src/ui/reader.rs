@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::*;
@@ -35,11 +35,15 @@ const PILL_CLEARANCE: f32 = 88.0;
 /// How many rasterized pages to keep per tab.
 const CACHE_LIMIT: usize = 24;
 /// Pixels covered by one wheel "line" when the platform reports lines.
-const WHEEL_LINE: f32 = 40.0;
-/// Fraction of the remaining distance covered per animation frame.
-const SCROLL_EASING: f32 = 0.3;
-/// One animation frame at 60 Hz.
-const FRAME: Duration = Duration::from_millis(16);
+const WHEEL_LINE: f32 = 34.0;
+/// Time constant for wheel notches: a short glide that still feels attached.
+const WHEEL_TAU: f32 = 0.05;
+/// Time constant for precise (trackpad) input, which already carries momentum.
+const TRACKPAD_TAU: f32 = 0.028;
+/// Longest frame the ease integrates in one step, so a stall does not teleport.
+const MAX_FRAME_SECS: f32 = 0.05;
+/// Below this distance the ease snaps to the target and stops.
+const MIN_STEP: f32 = 0.35;
 
 /// One open document. Every tab keeps its own zoom, position and page cache, so
 /// switching documents never re-renders what is already cached.
@@ -105,6 +109,11 @@ pub struct ReaderView {
     next_id: u64,
     /// True while an easing loop is running.
     scrolling: bool,
+    /// Time constant for the current gesture: wheel notches glide longer than
+    /// trackpad input, which already arrives smooth.
+    scroll_tau: f32,
+    /// When the last scroll frame was drawn, for frame-rate independent easing.
+    last_tick: Option<Instant>,
     error: Option<SharedString>,
 }
 
@@ -132,6 +141,8 @@ impl ReaderView {
             active: 0,
             next_id: 0,
             scrolling: false,
+            scroll_tau: WHEEL_TAU,
+            last_tick: None,
             error: None,
         };
 
@@ -267,6 +278,11 @@ impl ReaderView {
             ScrollDelta::Pixels(delta) => delta.y.as_f32(),
             ScrollDelta::Lines(lines) => lines.y * WHEEL_LINE,
         };
+        self.scroll_tau = if event.delta.precise() {
+            TRACKPAD_TAU
+        } else {
+            WHEEL_TAU
+        };
 
         let active = self.active;
         let Some(tab) = self.tabs.get_mut(active) else {
@@ -278,48 +294,50 @@ impl ReaderView {
         cx.stop_propagation();
     }
 
-    /// Ease every tab's viewport towards its target until they meet.
+    /// Ease the active tab's viewport towards its target.
     ///
-    /// One loop serves wheel input and programmatic jumps alike; a new wheel
-    /// event just moves the target, so repeated notches accumulate smoothly.
-    fn start_scrolling(&mut self, cx: &mut Context<Self>) {
-        if self.scrolling {
+    /// Called from `render`, then asks the window for the next animation frame,
+    /// so the motion is paced by the display rather than by a timer. Setting a
+    /// target during the ease simply bends the curve; wheel notches accumulate.
+    fn advance_scroll(&mut self, window: &mut Window) {
+        if !self.scrolling {
             return;
         }
+
+        let now = Instant::now();
+        let dt = self
+            .last_tick
+            .map(|tick| (now - tick).as_secs_f32())
+            .unwrap_or(1.0 / 60.0)
+            .clamp(0.000_5, MAX_FRAME_SECS);
+        self.last_tick = Some(now);
+
+        let active = self.active;
+        let Some(tab) = self.tabs.get_mut(active) else {
+            self.scrolling = false;
+            return;
+        };
+
+        let remaining = tab.target - tab.offset;
+        if remaining.abs() < MIN_STEP {
+            tab.offset = tab.target;
+            self.scrolling = false;
+            self.last_tick = None;
+            return;
+        }
+
+        // Exponential approach in real time: same feel at 60, 120 or 144 Hz,
+        // and a dropped frame cannot produce a visible jump.
+        tab.offset += remaining * (1.0 - (-dt / self.scroll_tau).exp());
+        window.request_animation_frame();
+    }
+
+    fn start_scrolling(&mut self, cx: &mut Context<Self>) {
+        if !self.scrolling {
+            self.last_tick = Some(Instant::now());
+        }
         self.scrolling = true;
-
-        cx.spawn(async move |this, cx| {
-            loop {
-                let keep_going = this
-                    .update(cx, |this, cx| {
-                        let active = this.active;
-                        let Some(tab) = this.tabs.get_mut(active) else {
-                            this.scrolling = false;
-                            return false;
-                        };
-                        let remaining = tab.target - tab.offset;
-                        if remaining.abs() < 0.4 {
-                            if tab.offset != tab.target {
-                                tab.offset = tab.target;
-                                cx.notify();
-                            }
-                            this.scrolling = false;
-                            false
-                        } else {
-                            tab.offset += remaining * SCROLL_EASING;
-                            cx.notify();
-                            true
-                        }
-                    })
-                    .unwrap_or(false);
-
-                if !keep_going {
-                    break;
-                }
-                cx.background_executor().timer(FRAME).await;
-            }
-        })
-        .detach();
+        cx.notify();
     }
 
     // ---------------------------------------------------------------- render
@@ -820,6 +838,7 @@ impl ReaderView {
 impl Render for ReaderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::for_appearance(cx.window_appearance());
+        self.advance_scroll(window);
 
         div()
             .relative()

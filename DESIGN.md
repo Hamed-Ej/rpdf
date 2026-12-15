@@ -22,11 +22,17 @@ a fixed gutter between them, like a well-set document. No pagination mode in v2.
 
 ### 2.1 Scrolling
 
-Wheel and trackpad input feed a target offset that the viewport eases toward,
-covering 30% of the remaining distance per frame at 60 Hz. Notches accumulate, so
-a flick of the wheel glides and decays instead of stopping dead. Page jumps and
-(once built) thumbnail clicks use the same easing, which keeps the reader
-oriented when the target is hundreds of pixels away.
+Wheel and trackpad input feed a target offset that the viewport eases toward over
+time, exponentially, with a 50 ms time constant for wheel notches and 28 ms for
+precise trackpad deltas. Notches accumulate, so a flick of the wheel glides and
+decays instead of stopping dead. Page jumps and (once built) thumbnail clicks use
+the same easing, which keeps the reader oriented when the target is hundreds of
+pixels away.
+
+The ease runs on the display's own frame clock (`request_animation_frame`), and
+its step is derived from elapsed time rather than a fixed fraction per frame, so
+the motion feels identical at 60, 120 or 144 Hz and a dropped frame cannot
+produce a jump.
 
 Native scrolling is deliberately not used. The canvas clips its content and the
 page column is translated by the offset, which gives the virtualizer an exact
