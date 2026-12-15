@@ -52,6 +52,11 @@ impl Document {
         self.page_sizes.len()
     }
 
+    /// Where this document was loaded from.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     /// Rotated page size in PDF points.
     pub fn page_size(&self, index: usize) -> Option<(f32, f32)> {
         self.page_sizes.get(index).copied()

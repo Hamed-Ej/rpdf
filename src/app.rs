@@ -20,8 +20,8 @@ fn register_fonts(cx: &mut App) {
 }
 
 pub fn run() {
-    // `rpdf path/to/file.pdf` opens a document on launch.
-    let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
+    // `rpdf a.pdf b.pdf` opens each document in its own tab.
+    let initial_paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
 
     gpui_platform::application().run(move |cx: &mut App| {
         register_fonts(cx);
@@ -42,7 +42,7 @@ pub fn run() {
                 ..Default::default()
             },
             move |window, cx| {
-                let view = cx.new(move |cx| ReaderView::new(cx, initial_path));
+                let view = cx.new(move |cx| ReaderView::new(cx, initial_paths));
                 let focus = view.read(cx).focus_handle().clone();
                 window.focus(&focus, cx);
                 view

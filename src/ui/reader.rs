@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::*;
@@ -10,7 +11,17 @@ use crate::theme::{self, Theme};
 
 actions!(
     rpdf,
-    [OpenDocument, NextPage, PrevPage, ZoomIn, ZoomOut, ResetZoom,]
+    [
+        OpenDocument,
+        NextPage,
+        PrevPage,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
+        CloseTab,
+        NextTab,
+        PrevTab,
+    ]
 );
 
 /// Horizontal breathing room around the page, in CSS pixels.
@@ -21,26 +32,90 @@ const PAGE_GAP: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 44.0;
 /// Extra scrollable space under the last page so it can clear the pill.
 const PILL_CLEARANCE: f32 = 88.0;
-/// How many rasterized pages to keep in memory.
+/// How many rasterized pages to keep per tab.
 const CACHE_LIMIT: usize = 24;
+/// Pixels covered by one wheel "line" when the platform reports lines.
+const WHEEL_LINE: f32 = 40.0;
+/// Fraction of the remaining distance covered per animation frame.
+const SCROLL_EASING: f32 = 0.3;
+/// One animation frame at 60 Hz.
+const FRAME: Duration = Duration::from_millis(16);
 
-pub struct ReaderView {
-    focus_handle: FocusHandle,
-    scroll: ScrollHandle,
-    doc: Option<Arc<Document>>,
+/// One open document. Every tab keeps its own zoom, position and page cache, so
+/// switching documents never re-renders what is already cached.
+struct Tab {
+    /// Stable handle for background render tasks, which outlive tab indices.
+    id: u64,
+    doc: Arc<Document>,
     /// Rasterized pages keyed by `(page index, scale bucket)`.
     cache: HashMap<(usize, i32), Arc<Image>>,
     in_flight: HashSet<(usize, i32)>,
     /// User zoom on top of fit-width. 1.0 = fit width.
     zoom: f32,
-    current: usize,
+    /// Page under the viewport centre.
+    page: usize,
+    /// Widest page in PDF points, cached because it is read every frame.
+    widest: f32,
+    /// Scroll offset in CSS pixels from the top of the content.
+    offset: f32,
+    /// Where `offset` is easing to.
+    target: f32,
+    /// Content height including the trailing clearance, measured at render.
+    content_height: f32,
+    /// Viewport height, measured at render.
+    view_height: f32,
+}
+
+impl Tab {
+    fn new(id: u64, doc: Document) -> Self {
+        let widest = (0..doc.page_count())
+            .filter_map(|index| doc.page_size(index))
+            .map(|(width, _)| width)
+            .fold(0.0_f32, f32::max);
+
+        Self {
+            id,
+            doc: Arc::new(doc),
+            cache: HashMap::new(),
+            in_flight: HashSet::new(),
+            zoom: 1.0,
+            page: 0,
+            widest,
+            offset: 0.0,
+            target: 0.0,
+            content_height: 0.0,
+            view_height: 0.0,
+        }
+    }
+
+    fn max_offset(&self) -> f32 {
+        (self.content_height - self.view_height).max(0.0)
+    }
+
+    /// Move the viewport to `offset`, clamped to the current content.
+    fn jump_to(&mut self, offset: f32) {
+        self.target = offset.clamp(0.0, self.max_offset());
+    }
+}
+
+pub struct ReaderView {
+    focus_handle: FocusHandle,
+    tabs: Vec<Tab>,
+    active: usize,
+    next_id: u64,
+    /// True while an easing loop is running.
+    scrolling: bool,
     error: Option<SharedString>,
 }
 
 impl ReaderView {
-    pub fn new(cx: &mut Context<Self>, initial_path: Option<PathBuf>) -> Self {
+    pub fn new(cx: &mut Context<Self>, initial_paths: Vec<PathBuf>) -> Self {
         cx.bind_keys([
             KeyBinding::new("ctrl-o", OpenDocument, Some("Rpdf")),
+            KeyBinding::new("ctrl-t", OpenDocument, Some("Rpdf")),
+            KeyBinding::new("ctrl-w", CloseTab, Some("Rpdf")),
+            KeyBinding::new("ctrl-tab", NextTab, Some("Rpdf")),
+            KeyBinding::new("ctrl-shift-tab", PrevTab, Some("Rpdf")),
             KeyBinding::new("right", NextPage, Some("Rpdf")),
             KeyBinding::new("down", NextPage, Some("Rpdf")),
             KeyBinding::new("left", PrevPage, Some("Rpdf")),
@@ -53,16 +128,14 @@ impl ReaderView {
 
         let mut this = Self {
             focus_handle: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
-            doc: None,
-            cache: HashMap::new(),
-            in_flight: HashSet::new(),
-            zoom: 1.0,
-            current: 0,
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 0,
+            scrolling: false,
             error: None,
         };
 
-        if let Some(path) = initial_path {
+        for path in initial_paths {
             this.load(path, cx);
         }
 
@@ -71,55 +144,6 @@ impl ReaderView {
 
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus_handle
-    }
-
-    // ---------------------------------------------------------------- layout
-
-    /// Effective CSS pixels per PDF point (fit-width * user zoom).
-    fn page_scale(&self, viewport_width: f32) -> f32 {
-        let Some(doc) = self.doc.as_ref() else {
-            return 1.0;
-        };
-        let widest = (0..doc.page_count())
-            .filter_map(|index| doc.page_size(index))
-            .map(|(width, _)| width)
-            .fold(0.0_f32, f32::max);
-        if widest <= 0.0 {
-            return 1.0;
-        }
-        let available = (viewport_width - PAGE_GUTTER * 2.0).max(240.0);
-        (available / widest * self.zoom).clamp(0.05, 8.0)
-    }
-
-    /// Vertical page offsets for the current zoom. `tops[page]` is the
-    /// distance from the top of the scroll content to that page.
-    fn layout(&self, viewport_width: f32) -> (f32, Vec<f32>, Vec<f32>, f32) {
-        let scale = self.page_scale(viewport_width);
-        let Some(doc) = self.doc.as_ref() else {
-            return (scale, Vec::new(), Vec::new(), 0.0);
-        };
-
-        let mut tops = Vec::with_capacity(doc.page_count());
-        let mut heights = Vec::with_capacity(doc.page_count());
-        let mut cursor = PAGE_GUTTER;
-        for index in 0..doc.page_count() {
-            let (_, height) = doc.page_size(index).unwrap_or((612.0, 792.0));
-            let height = height * scale;
-            tops.push(cursor);
-            heights.push(height);
-            cursor += height + PAGE_GAP;
-        }
-        let total = (cursor - PAGE_GAP + PAGE_GUTTER).max(0.0);
-        (scale, tops, heights, total)
-    }
-
-    fn scroll_to_page(&mut self, index: usize, window: &mut Window) {
-        let width = window.bounds().size.width.as_f32();
-        let (_, tops, _, _) = self.layout(width);
-        if let Some(&top) = tops.get(index) {
-            self.current = index;
-            self.scroll.set_offset(point(px(0.0), px(-top)));
-        }
     }
 
     // -------------------------------------------------------------- document
@@ -144,34 +168,175 @@ impl ReaderView {
         .detach();
     }
 
+    /// Open `path` in a tab, or focus the tab that already has it.
     fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(index) = self.tabs.iter().position(|tab| tab.doc.path() == path) {
+            self.select_tab(index, cx);
+            return;
+        }
+
         match Document::open(&path) {
             Ok(doc) => {
-                self.doc = Some(Arc::new(doc));
-                self.cache.clear();
-                self.in_flight.clear();
-                self.current = 0;
-                self.zoom = 1.0;
+                let id = self.next_id;
+                self.next_id += 1;
+                self.tabs.push(Tab::new(id, doc));
+                self.active = self.tabs.len() - 1;
                 self.error = None;
-                self.scroll.set_offset(point(px(0.0), px(0.0)));
             }
-            Err(err) => {
-                self.error = Some(format!("{err:#}").into());
-            }
+            Err(err) => self.error = Some(format!("{err:#}").into()),
         }
         cx.notify();
     }
 
+    fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.active = index;
+        // Abandon any easing left over from the previous tab.
+        let tab = &mut self.tabs[index];
+        tab.offset = tab.target;
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            self.active = 0;
+        } else if self.active > index || self.active == self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        cx.notify();
+    }
+
+    fn cycle_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let count = self.tabs.len();
+        if count < 2 {
+            return;
+        }
+        let next = (self.active as isize + delta).rem_euclid(count as isize) as usize;
+        self.select_tab(next, cx);
+    }
+
+    // ---------------------------------------------------------------- layout
+
+    fn scroll_to_page(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let width = window.bounds().size.width.as_f32();
+        let active = self.active;
+        let Some(tab) = self.tabs.get_mut(active) else {
+            return;
+        };
+        let layout = layout(tab, width);
+        let Some(&top) = layout.tops.get(index) else {
+            return;
+        };
+        tab.page = index;
+        tab.jump_to(top);
+        self.start_scrolling(cx);
+    }
+
+    fn set_zoom(&mut self, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let width = window.bounds().size.width.as_f32();
+        let active = self.active;
+        let Some(tab) = self.tabs.get_mut(active) else {
+            return;
+        };
+
+        // Keep the reader at the same distance into the current page.
+        let anchor = tab.page;
+        let before = layout(tab, width);
+        let into_page = tab.offset - before.tops.get(anchor).copied().unwrap_or(0.0);
+
+        tab.zoom = zoom.clamp(0.25, 6.0);
+
+        let after = layout(tab, width);
+        let top = after.tops.get(anchor).copied().unwrap_or(0.0);
+        tab.content_height = after.total + PILL_CLEARANCE;
+        tab.jump_to(top + into_page);
+        self.start_scrolling(cx);
+        cx.notify();
+    }
+
+    // -------------------------------------------------------------- scrolling
+
+    fn on_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let pixels = match event.delta {
+            ScrollDelta::Pixels(delta) => delta.y.as_f32(),
+            ScrollDelta::Lines(lines) => lines.y * WHEEL_LINE,
+        };
+
+        let active = self.active;
+        let Some(tab) = self.tabs.get_mut(active) else {
+            return;
+        };
+        // Wheel deltas are positive upwards; the offset grows downwards.
+        tab.target = (tab.target - pixels).clamp(0.0, tab.max_offset());
+        self.start_scrolling(cx);
+        cx.stop_propagation();
+    }
+
+    /// Ease every tab's viewport towards its target until they meet.
+    ///
+    /// One loop serves wheel input and programmatic jumps alike; a new wheel
+    /// event just moves the target, so repeated notches accumulate smoothly.
+    fn start_scrolling(&mut self, cx: &mut Context<Self>) {
+        if self.scrolling {
+            return;
+        }
+        self.scrolling = true;
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        let active = this.active;
+                        let Some(tab) = this.tabs.get_mut(active) else {
+                            this.scrolling = false;
+                            return false;
+                        };
+                        let remaining = tab.target - tab.offset;
+                        if remaining.abs() < 0.4 {
+                            if tab.offset != tab.target {
+                                tab.offset = tab.target;
+                                cx.notify();
+                            }
+                            this.scrolling = false;
+                            false
+                        } else {
+                            tab.offset += remaining * SCROLL_EASING;
+                            cx.notify();
+                            true
+                        }
+                    })
+                    .unwrap_or(false);
+
+                if !keep_going {
+                    break;
+                }
+                cx.background_executor().timer(FRAME).await;
+            }
+        })
+        .detach();
+    }
+
+    // ---------------------------------------------------------------- render
+
     fn request_page(&mut self, index: usize, scale: f32, cx: &mut Context<Self>) {
-        let Some(doc) = self.doc.clone() else {
+        let active = self.active;
+        let Some(tab) = self.tabs.get_mut(active) else {
             return;
         };
         let key = (index, scale_bucket(scale));
-        if self.cache.contains_key(&key) || self.in_flight.contains(&key) {
+        if tab.cache.contains_key(&key) || tab.in_flight.contains(&key) {
             return;
         }
 
-        self.in_flight.insert(key);
+        tab.in_flight.insert(key);
+        let tab_id = tab.id;
+        let doc = tab.doc.clone();
         let task = cx
             .background_executor()
             .spawn(async move { doc.render_page(index, scale) });
@@ -179,16 +344,26 @@ impl ReaderView {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                this.in_flight.remove(&key);
-                match result {
-                    Ok(page) => {
-                        this.cache
-                            .insert(key, Arc::new(Image::from_bytes(ImageFormat::Png, page.png)));
-                        this.prune_cache();
+                let Some(position) = this.tabs.iter().position(|tab| tab.id == tab_id) else {
+                    return;
+                };
+                let mut error = None;
+                {
+                    let tab = &mut this.tabs[position];
+                    tab.in_flight.remove(&key);
+                    match result {
+                        Ok(page) => {
+                            tab.cache.insert(
+                                key,
+                                Arc::new(Image::from_bytes(ImageFormat::Png, page.png)),
+                            );
+                            prune_cache(tab);
+                        }
+                        Err(err) => error = Some(format!("{err:#}").into()),
                     }
-                    Err(err) => {
-                        this.error = Some(format!("{err:#}").into());
-                    }
+                }
+                if let Some(error) = error {
+                    this.error = Some(error);
                 }
                 cx.notify();
             })
@@ -197,68 +372,15 @@ impl ReaderView {
         .detach();
     }
 
-    fn prune_cache(&mut self) {
-        if self.cache.len() <= CACHE_LIMIT {
-            return;
-        }
-        // Keep the pages closest to where the reader currently is.
-        let current = self.current;
-        let mut keys: Vec<_> = self.cache.keys().copied().collect();
-        keys.sort_by_key(|(index, _)| index.abs_diff(current));
-        for key in keys.into_iter().skip(CACHE_LIMIT) {
-            self.cache.remove(&key);
-        }
-    }
-
-    // --------------------------------------------------------------- actions
-
-    fn next_page(&mut self, _: &NextPage, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.doc.as_ref() else {
-            return;
-        };
-        if self.current + 1 < doc.page_count() {
-            self.scroll_to_page(self.current + 1, window);
-            cx.notify();
-        }
-    }
-
-    fn prev_page(&mut self, _: &PrevPage, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current > 0 {
-            self.scroll_to_page(self.current - 1, window);
-            cx.notify();
-        }
-    }
-
-    fn zoom_in(&mut self, _: &ZoomIn, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_zoom(self.zoom * 1.15, window, cx);
-    }
-
-    fn zoom_out(&mut self, _: &ZoomOut, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_zoom(self.zoom / 1.15, window, cx);
-    }
-
-    fn reset_zoom(&mut self, _: &ResetZoom, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_zoom(1.0, window, cx);
-    }
-
-    fn set_zoom(&mut self, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
-        self.zoom = zoom.clamp(0.25, 6.0);
-        self.scroll_to_page(self.current, window);
-        cx.notify();
-    }
-
-    fn open_document(&mut self, _: &OpenDocument, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_file(window, cx);
-    }
-
     // ------------------------------------------------------------------- ui
 
     fn header(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_doc = self.doc.is_some();
+        let has_doc = !self.tabs.is_empty();
+        let many = self.tabs.len() > 1;
         let title = self
-            .doc
-            .as_ref()
-            .map(|doc| doc.file_name())
+            .tabs
+            .get(self.active)
+            .map(|tab| tab.doc.file_name())
             .unwrap_or_default();
 
         div()
@@ -279,28 +401,45 @@ impl ReaderView {
                     .h_full()
                     .flex_1()
                     .overflow_hidden()
-                    // The left side of the header doubles as the title bar.
-                    .window_control_area(WindowControlArea::Drag)
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(7.0))
                             .flex_none()
+                            .h_full()
+                            .pr(px(2.0))
+                            // The wordmark is always a place to grab the window.
+                            .window_control_area(WindowControlArea::Drag)
                             .text_size(px(theme::TEXT_WORDMARK))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.ink)
-                            // The accent appears exactly once in the chrome at rest.
                             .child(div().size(px(6.0)).rounded_full().bg(theme.accent))
                             .child("rpdf"),
                     )
-                    .children(has_doc.then(|| {
+                    .when(has_doc, |this| {
+                        this.child(div().w(px(1.0)).h(px(12.0)).flex_none().bg(theme.hairline))
+                    })
+                    .child(if many {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.0))
+                            .gap(px(2.0))
+                            .h_full()
                             .overflow_hidden()
-                            .child(div().w(px(1.0)).h(px(12.0)).flex_none().bg(theme.hairline))
+                            .children(
+                                (0..self.tabs.len()).map(|index| {
+                                    self.tab_chip(index, theme, cx).into_any_element()
+                                }),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .h_full()
+                            .overflow_hidden()
+                            .window_control_area(WindowControlArea::Drag)
                             .child(
                                 div()
                                     .text_size(px(theme::TEXT_LABEL))
@@ -310,7 +449,15 @@ impl ReaderView {
                                     .text_ellipsis()
                                     .child(title),
                             )
-                    })),
+                            .into_any_element()
+                    })
+                    // Everything left over is title bar.
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .window_control_area(WindowControlArea::Drag),
+                    ),
             )
             .child(
                 div()
@@ -319,37 +466,7 @@ impl ReaderView {
                     .gap(px(6.0))
                     .h_full()
                     .pr(px(4.0))
-                    .children(has_doc.then(|| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .h(px(26.0))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(theme.hairline)
-                            .child(chip_button(
-                                "zoom-out",
-                                "−",
-                                theme,
-                                cx.listener(|this, _, window, cx| {
-                                    this.set_zoom(this.zoom / 1.15, window, cx)
-                                }),
-                            ))
-                            .child(chip_button(
-                                "zoom-reset",
-                                format!("{:.0}%", self.zoom * 100.0),
-                                theme,
-                                cx.listener(|this, _, window, cx| this.set_zoom(1.0, window, cx)),
-                            ))
-                            .child(chip_button(
-                                "zoom-in",
-                                "+",
-                                theme,
-                                cx.listener(|this, _, window, cx| {
-                                    this.set_zoom(this.zoom * 1.15, window, cx)
-                                }),
-                            ))
-                    }))
+                    .children(has_doc.then(|| self.zoom_controls(theme, cx)))
                     .child(control_button(
                         "open",
                         "Open",
@@ -361,16 +478,102 @@ impl ReaderView {
             )
     }
 
-    fn canvas(
-        &mut self,
-        theme: Theme,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn zoom_controls(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let zoom = self
+            .tabs
+            .get(self.active)
+            .map(|tab| tab.zoom)
+            .unwrap_or(1.0);
+
+        div()
+            .flex()
+            .items_center()
+            .h(px(26.0))
+            .rounded_full()
+            .border_1()
+            .border_color(theme.hairline)
+            .child(chip_button(
+                "zoom-out",
+                "−",
+                theme,
+                cx.listener(|this, _, window, cx| {
+                    this.set_zoom(this.current_zoom() / 1.15, window, cx)
+                }),
+            ))
+            .child(chip_button(
+                "zoom-reset",
+                format!("{:.0}%", zoom * 100.0),
+                theme,
+                cx.listener(|this, _, window, cx| this.set_zoom(1.0, window, cx)),
+            ))
+            .child(chip_button(
+                "zoom-in",
+                "+",
+                theme,
+                cx.listener(|this, _, window, cx| {
+                    this.set_zoom(this.current_zoom() * 1.15, window, cx)
+                }),
+            ))
+    }
+
+    fn tab_chip(&self, index: usize, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(tab) = self.tabs.get(index) else {
+            return div().into_any_element();
+        };
+        let selected = index == self.active;
+        let name = tab.doc.file_name();
+
+        div()
+            .id(("tab", index))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(26.0))
+            .pl(px(10.0))
+            .pr(px(5.0))
+            .max_w(px(180.0))
+            .flex_none()
+            .rounded_full()
+            .text_size(px(theme::TEXT_LABEL))
+            .text_color(if selected { theme.ink } else { theme.muted })
+            .when(selected, |this| this.bg(theme.hover))
+            .cursor_pointer()
+            .hover(move |style| style.bg(theme.hover).text_color(theme.ink))
+            .on_click(cx.listener(move |this, _, _, cx| this.select_tab(index, cx)))
+            .child(
+                div()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(name),
+            )
+            .child(
+                div()
+                    .id(("tab-close", index))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .flex_none()
+                    .rounded_full()
+                    .text_size(px(9.0))
+                    .opacity(0.55)
+                    .cursor_pointer()
+                    .hover(move |style| style.opacity(1.0).bg(theme.hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.close_tab(index, cx);
+                    }))
+                    .child("✕"),
+            )
+            .into_any_element()
+    }
+
+    fn canvas(&mut self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let width = window.bounds().size.width.as_f32();
         let height = (window.bounds().size.height.as_f32() - HEADER_HEIGHT).max(120.0);
 
-        let Some(doc) = self.doc.clone() else {
+        if self.tabs.is_empty() {
             return div()
                 .flex_1()
                 .flex()
@@ -378,43 +581,67 @@ impl ReaderView {
                 .justify_center()
                 .child(empty_state(theme, cx))
                 .into_any_element();
+        }
+
+        let active = self.active;
+        let (scale, tops, heights, total) = {
+            let tab = &self.tabs[active];
+            let layout = layout(tab, width);
+            (layout.scale, layout.tops, layout.heights, layout.total)
         };
 
-        let (scale, tops, heights, total) = self.layout(width);
+        // Measure, then keep the viewport inside the new content bounds.
+        let offset = {
+            let tab = &mut self.tabs[active];
+            tab.view_height = height;
+            tab.content_height = total + PILL_CLEARANCE;
+            let max = tab.max_offset();
+            tab.target = tab.target.min(max);
+            tab.offset = tab.offset.min(max);
+            tab.offset
+        };
 
-        // Which pages intersect the viewport, plus one page of runway.
-        let scroll_top = -self.scroll.offset().y.as_f32();
-        let scroll_bottom = scroll_top + height;
+        // Pages intersecting the viewport, plus one page of runway each way.
+        let scroll_top = offset;
+        let scroll_bottom = offset + height;
+        let page_count = self.tabs[active].doc.page_count();
         let mut first = 0usize;
-        let mut last = doc.page_count().saturating_sub(1);
-        for index in 0..doc.page_count() {
+        let mut last = page_count.saturating_sub(1);
+        for index in 0..page_count {
             if tops[index] + heights[index] >= scroll_top {
                 first = index;
                 break;
             }
         }
-        for index in (0..doc.page_count()).rev() {
+        for index in (0..page_count).rev() {
             if tops[index] <= scroll_bottom {
                 last = index;
                 break;
             }
         }
         first = first.saturating_sub(1);
-        last = (last + 1).min(doc.page_count().saturating_sub(1));
+        last = (last + 1).min(page_count.saturating_sub(1));
 
         // Track the page under the viewport centre without notifying mid-render.
-        let centre = scroll_top + height * 0.5;
+        let centre = offset + height * 0.5;
         if let Some(index) = tops.iter().rposition(|top| *top <= centre) {
-            self.current = index;
+            self.tabs[active].page = index;
+        }
+
+        for index in first..=last {
+            self.request_page(index, scale, cx);
         }
 
         let mut pages: Vec<AnyElement> = Vec::with_capacity(last - first + 1);
         for (index, &card_h) in heights.iter().enumerate().take(last + 1).skip(first) {
-            self.request_page(index, scale, cx);
-            let (base_w, _) = doc.page_size(index).unwrap_or((612.0, 792.0));
+            let (base_w, _) = self.tabs[active]
+                .doc
+                .page_size(index)
+                .unwrap_or((612.0, 792.0));
             let card_w = base_w * scale;
 
-            let body: AnyElement = match self.cache.get(&(index, scale_bucket(scale))) {
+            let body: AnyElement = match self.tabs[active].cache.get(&(index, scale_bucket(scale)))
+            {
                 Some(image) => img(image.clone())
                     .w(px(card_w))
                     .h(px(card_h))
@@ -454,27 +681,36 @@ impl ReaderView {
         let bottom_spacer =
             (total - (tops[last] + heights[last] + PAGE_GAP)).max(0.0) + PILL_CLEARANCE;
 
+        let indicator = scroll_indicator(theme, offset, height, total + PILL_CLEARANCE);
+
         div()
             .id("page-canvas")
+            .relative()
             .flex_1()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .overflow_hidden()
+            .on_scroll(cx.listener(Self::on_wheel))
             .child(
                 div()
-                    .w_full()
+                    .absolute()
+                    .top(px(-offset))
+                    .left_0()
+                    .right_0()
                     .flex()
                     .flex_col()
                     .child(div().h(px(top_spacer)))
                     .children(pages)
                     .child(div().h(px(bottom_spacer))),
             )
+            .children(indicator)
             .into_any_element()
     }
 
     fn pill(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.doc.as_ref().map(|doc| doc.page_count()).unwrap_or(0);
-        let can_go_back = self.current > 0;
-        let can_go_forward = count > 0 && self.current + 1 < count;
+        let tab = self.tabs.get(self.active);
+        let count = tab.map(|tab| tab.doc.page_count()).unwrap_or(0);
+        let current = tab.map(|tab| tab.page).unwrap_or(0);
+        let can_go_back = current > 0;
+        let can_go_forward = count > 0 && current + 1 < count;
 
         div()
             .flex()
@@ -505,7 +741,7 @@ impl ReaderView {
                     .child(div().text_color(theme.accent).child(if count == 0 {
                         "—".to_string()
                     } else {
-                        format!("{}", self.current + 1)
+                        format!("{}", current + 1)
                     }))
                     .child(div().text_color(theme.muted).child("/"))
                     .child(div().text_color(theme.muted).child(if count == 0 {
@@ -522,6 +758,63 @@ impl ReaderView {
                 cx.listener(|this, _, window, cx| this.next_page(&NextPage, window, cx)),
             ))
     }
+
+    fn current_zoom(&self) -> f32 {
+        self.tabs
+            .get(self.active)
+            .map(|tab| tab.zoom)
+            .unwrap_or(1.0)
+    }
+
+    // --------------------------------------------------------------- actions
+
+    fn next_page(&mut self, _: &NextPage, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if tab.page + 1 < tab.doc.page_count() {
+            self.scroll_to_page(tab.page + 1, window, cx);
+            cx.notify();
+        }
+    }
+
+    fn prev_page(&mut self, _: &PrevPage, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if tab.page > 0 {
+            self.scroll_to_page(tab.page - 1, window, cx);
+            cx.notify();
+        }
+    }
+
+    fn zoom_in(&mut self, _: &ZoomIn, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_zoom(self.current_zoom() * 1.15, window, cx);
+    }
+
+    fn zoom_out(&mut self, _: &ZoomOut, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_zoom(self.current_zoom() / 1.15, window, cx);
+    }
+
+    fn reset_zoom(&mut self, _: &ResetZoom, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_zoom(1.0, window, cx);
+    }
+
+    fn open_document(&mut self, _: &OpenDocument, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_file(window, cx);
+    }
+
+    fn close_tab_action(&mut self, _: &CloseTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab(self.active, cx);
+    }
+
+    fn next_tab_action(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_tab(1, cx);
+    }
+
+    fn prev_tab_action(&mut self, _: &PrevTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_tab(-1, cx);
+    }
 }
 
 impl Render for ReaderView {
@@ -535,7 +828,7 @@ impl Render for ReaderView {
             .size_full()
             .bg(theme.canvas)
             .text_color(theme.ink)
-            .font_family(crate::theme::FONT_FAMILY)
+            .font_family(theme::FONT_FAMILY)
             .key_context("Rpdf")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::next_page))
@@ -544,6 +837,9 @@ impl Render for ReaderView {
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::reset_zoom))
             .on_action(cx.listener(Self::open_document))
+            .on_action(cx.listener(Self::close_tab_action))
+            .on_action(cx.listener(Self::next_tab_action))
+            .on_action(cx.listener(Self::prev_tab_action))
             .child(self.header(theme, cx))
             .child(self.canvas(theme, window, cx))
             .when_some(self.error.clone(), |this, error| {
@@ -579,12 +875,96 @@ impl Render for ReaderView {
                     .right_0()
                     .flex()
                     .justify_center()
-                    .children(self.doc.is_some().then(|| self.pill(theme, cx))),
+                    .children((!self.tabs.is_empty()).then(|| self.pill(theme, cx))),
             )
     }
 }
 
 // ------------------------------------------------------------------ helpers
+
+/// Vertical metrics for one tab at one viewport width.
+struct Layout {
+    scale: f32,
+    /// Distance from the top of the content to each page.
+    tops: Vec<f32>,
+    heights: Vec<f32>,
+    total: f32,
+}
+
+/// Effective CSS pixels per PDF point (fit-width * user zoom).
+fn page_scale(tab: &Tab, viewport_width: f32) -> f32 {
+    if tab.widest <= 0.0 {
+        return 1.0;
+    }
+    let available = (viewport_width - PAGE_GUTTER * 2.0).max(240.0);
+    (available / tab.widest * tab.zoom).clamp(0.05, 8.0)
+}
+
+fn layout(tab: &Tab, viewport_width: f32) -> Layout {
+    let scale = page_scale(tab, viewport_width);
+    let count = tab.doc.page_count();
+    let mut tops = Vec::with_capacity(count);
+    let mut heights = Vec::with_capacity(count);
+    let mut cursor = PAGE_GUTTER;
+
+    for index in 0..count {
+        let (_, height) = tab.doc.page_size(index).unwrap_or((612.0, 792.0));
+        let height = height * scale;
+        tops.push(cursor);
+        heights.push(height);
+        cursor += height + PAGE_GAP;
+    }
+
+    let total = (cursor - PAGE_GAP + PAGE_GUTTER).max(0.0);
+    Layout {
+        scale,
+        tops,
+        heights,
+        total,
+    }
+}
+
+fn prune_cache(tab: &mut Tab) {
+    if tab.cache.len() <= CACHE_LIMIT {
+        return;
+    }
+    let current = tab.page;
+    let mut keys: Vec<_> = tab.cache.keys().copied().collect();
+    keys.sort_by_key(|(index, _)| index.abs_diff(current));
+    for key in keys.into_iter().skip(CACHE_LIMIT) {
+        tab.cache.remove(&key);
+    }
+}
+
+fn scroll_indicator(
+    theme: Theme,
+    offset: f32,
+    view_height: f32,
+    content_height: f32,
+) -> Option<AnyElement> {
+    let max = content_height - view_height;
+    if max <= 1.0 || view_height <= 0.0 {
+        return None;
+    }
+
+    let inset = 12.0;
+    let track = (view_height - inset * 2.0).max(1.0);
+    let bar = (view_height * view_height / content_height).clamp(36.0, track);
+    let y = inset + (offset / max) * (track - bar);
+
+    Some(
+        div()
+            .absolute()
+            .right(px(4.0))
+            .top(px(y))
+            .w(px(3.0))
+            .h(px(bar))
+            .rounded_full()
+            .bg(theme.muted)
+            .opacity(0.35)
+            .into_any_element(),
+    )
+}
 
 fn scale_bucket(scale: f32) -> i32 {
     (scale * 100.0).round() as i32

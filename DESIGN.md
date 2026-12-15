@@ -20,6 +20,32 @@ indigo accent — rather than through decoration.
 Continuous vertical scroll, fit-width by default. One tall column of pages with
 a fixed gutter between them, like a well-set document. No pagination mode in v2.
 
+### 2.1 Scrolling
+
+Wheel and trackpad input feed a target offset that the viewport eases toward,
+covering 30% of the remaining distance per frame at 60 Hz. Notches accumulate, so
+a flick of the wheel glides and decays instead of stopping dead. Page jumps and
+(once built) thumbnail clicks use the same easing, which keeps the reader
+oriented when the target is hundreds of pixels away.
+
+Native scrolling is deliberately not used. The canvas clips its content and the
+page column is translated by the offset, which gives the virtualizer an exact
+number to work from and leaves room for chrome that fades independently. A 3 px
+indicator on the right edge shows position while the content is taller than the
+viewport.
+
+## 2.2 Tabs
+
+Every document opens in its own tab, and each tab owns its zoom, scroll position
+and page cache — switching back is instant and costs no rasterization.
+
+Tabs live in the header itself rather than a second row, so the reading area is
+never reduced. With one document open the slot reads as a plain filename; from
+two documents on it becomes a strip of 26 px chips (max 180 px, ellipsized,
+close affordance on the right, active chip filled). `Ctrl+T`/`Ctrl+O` opens,
+`Ctrl+W` closes, `Ctrl+Tab` cycles. The wordmark and the empty header area stay
+draggable; the chips themselves are not, so clicks never move the window.
+
 ## 3. Layout
 
 ```

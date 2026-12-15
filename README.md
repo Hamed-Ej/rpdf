@@ -20,7 +20,8 @@ roadmap lives in [PLAN.md](PLAN.md).
 cargo run                      # or: cargo run -- path/to/file.pdf
 ```
 
-Then press `Ctrl+O` (or click **Open**) and pick a PDF.
+Then press `Ctrl+O` (or click **Open**) and pick a PDF. Every document opens in
+its own tab; `cargo run -- a.pdf b.pdf` opens both at launch.
 
 > **Windows builds.** This project builds with either the MSVC or the GNU Rust
 > toolchain. On machines without the Visual C++ build tools, install the MinGW
@@ -38,10 +39,13 @@ Then press `Ctrl+O` (or click **Open**) and pick a PDF.
 
 | Key | Action |
 |---|---|
-| `Ctrl+O` | Open a PDF |
+| `Ctrl+O`, `Ctrl+T` | Open a PDF in a new tab |
+| `Ctrl+W` | Close the current tab |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next / previous tab |
 | `←` / `→`, `↑` / `↓` | Previous / next page |
 | `Ctrl+=`, `Ctrl+-` | Zoom in / out |
 | `Ctrl+0` | Reset zoom |
+| Wheel | Smooth scroll (eased, trackpads included) |
 
 ## Stack
 
