@@ -137,19 +137,34 @@ The header and rail **fade out** while reading and return on intent:
 Opacity transitions only — no sliding, no bounce. Hidden chrome must never
 block clicks: when faded it is also `pointer-events: none` equivalent.
 
-The pill is exempt: it stays, at 88% opacity, and only fades when the header
-does *and* the pointer is far from it.
+The pill is exempt: it stays, running from 88% opacity when the chrome is away
+to full strength when it is out.
+
+Two refinements the build needed:
+
+- While the rail has **keyboard focus** the chrome stays up — the rail is in use,
+  not being read past. Scrolling the document (wheel over the page) returns
+  focus to the reader, and auto-hide resumes.
+- Opening or closing the rail (`Ctrl+B`, rail button) clears the scroll and
+  leave timers, so the chrome does not vanish under the action that opened it.
 
 ## 7. Thumbnails rail
 
 - 180 px wide, glass, overlaying the left edge; toggled with `Ctrl+B` or the
-  rail button in the header.
-- Thumbnails are 132 px wide, rendered lazily at ~0.18 scale, low priority so
-  they never compete with the page the reader is on.
+  three-bar rail button in the header (indigo when open).
+- Thumbnails are 132 px wide, rendered lazily at the display's device scale so
+  they stay crisp at 2×, one at a time so they never compete with the page the
+  reader is on.
 - Active page: indigo 2 px marker on the left edge + page number in `accent`.
 - Click scrolls that page to the top; the rail does not close on selection.
+- Wheel over the rail scrolls the rail, not the document; a 2 px position hint
+  on the rail's right edge keeps a long list oriented.
+- The rail follows the page being read once the document settles, but never
+  chases a long eased jump and never fights a manual rail scroll.
 - Keyboard: `Ctrl+B` focuses the rail, arrows move the selection, `Enter` jumps,
   `Esc` returns focus to the page.
+- At most ~40 thumbnails are kept per tab, evicted by distance from the page
+  being read.
 - Empty state: no rail until a document is open.
 
 ## 8. Search
@@ -199,13 +214,13 @@ the empty state appears silently. Last document only — no recents list in v2.
 
 ## 13. Build order
 
-| Stage | Scope | Done when |
-|---|---|---|
-| **A. Visual system** | glass tokens, Geist applied everywhere, header + pill restyled, accent, acrylic backdrop, motion constants | every screen looks finished at 1× and 125% DPI |
-| **B. Chrome + rail** | auto-hide behaviour, glass header, thumbnails rail, `Ctrl+B`, keyboard flow | scrolling hides chrome; rail scrubs a 862-page book smoothly |
-| **C. Zoom + state** | cursor-anchored zoom, fit-width/fit-page cycle, `state.json` | reopening restores page + zoom; wheel zoom holds the cursor anchored |
-| **D. Search + selection** | text extraction, search bar, hit cycling, selection, copy | `Ctrl+F` finds a phrase in the C book and copies a paragraph |
-| **E. Night reading** | dim+warm post-process, toggle, persistence | cover art stays recognisable in night mode |
+| Stage | Scope | Done when | Status |
+|---|---|---|---|
+| **A. Visual system** | glass tokens, Geist applied everywhere, header + pill restyled, accent, acrylic backdrop, motion constants | every screen looks finished at 1× and 125% DPI | built |
+| **B. Chrome + rail** | auto-hide behaviour, glass header, thumbnails rail, `Ctrl+B`, keyboard flow | scrolling hides chrome; rail scrubs a 862-page book smoothly | built |
+| **C. Zoom + state** | cursor-anchored zoom, fit-width/fit-page cycle, `state.json` | reopening restores page + zoom; wheel zoom holds the cursor anchored | next |
+| **D. Search + selection** | text extraction, search bar, hit cycling, selection, copy | `Ctrl+F` finds a phrase in the C book and copies a paragraph | |
+| **E. Night reading** | dim+warm post-process, toggle, persistence | cover art stays recognisable in night mode | |
 
 ## 14. Risks
 

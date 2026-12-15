@@ -10,6 +10,10 @@ No WebView, no bundled Chromium, no system PDF libraries — just a native GPU-r
 
 Early scaffold: opens a PDF, renders pages continuously with lazy background rasterization, fit-width zoom, keyboard navigation, a frameless window whose header is the title bar, and light/dark palettes that follow the OS.
 
+Stage B adds the reading chrome: the glass header and thumbnail rail fade away
+while you read and return on intent, and the rail renders page thumbnails
+lazily to scrub a long document.
+
 The v2 direction — soft glass chrome, bundled Geist, thumbnails rail, search,
 selection, night reading — is specified in [DESIGN.md](DESIGN.md); the longer
 roadmap lives in [PLAN.md](PLAN.md).
@@ -48,6 +52,11 @@ its own tab; `cargo run -- a.pdf b.pdf` opens both at launch.
 | Wheel | Smooth scroll (eased, trackpads included) |
 | Scrollbar drag | Scrub the document directly |
 | Scrollbar track click | Jump to that position, animated |
+| `Ctrl+B` | Open / close the thumbnails rail (and focus it) |
+| `↑` / `↓` in the rail | Move the thumbnail selection |
+| `Enter` in the rail | Jump to the selected page |
+| `Esc` in the rail | Return focus to the page |
+| Move to the top edge | Bring the hidden header and rail back |
 
 ## Stack
 
