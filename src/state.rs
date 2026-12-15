@@ -1,0 +1,187 @@
+//! Last-document state, kept in `%APPDATA%\rpdf\state.json`.
+//!
+//! Only the document that was active when the app closed is remembered: its
+//! page, zoom mode and the two reading switches (night mode and the rail).
+//! Tabs are not restored; v2 is "last document only".
+
+use std::path::PathBuf;
+
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
+
+/// How the saved zoom value should be interpreted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fit {
+    /// `zoom` is the exact CSS-pixels-per-point scale the reader was at.
+    #[default]
+    Custom,
+    /// Fit the widest page to the viewport width.
+    Width,
+    /// Fit the tallest page inside the viewport.
+    Page,
+}
+
+impl Fit {
+    fn is_custom(&self) -> bool {
+        *self == Self::Custom
+    }
+}
+
+fn default_zoom() -> f32 {
+    1.0
+}
+
+fn default_page() -> usize {
+    1
+}
+
+/// The JSON document written to `state.json`.
+///
+/// `page` is 1-based so the file reads like the page number in the pill.
+/// `fit` is omitted when the reader was at an explicit zoom, keeping the
+/// common file to the five fields in the design (`path`, `page`, `zoom`,
+/// `night`, `rail`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default = "default_page")]
+    pub page: usize,
+    #[serde(default = "default_zoom")]
+    pub zoom: f32,
+    #[serde(default)]
+    pub night: bool,
+    #[serde(default)]
+    pub rail: bool,
+    #[serde(default, skip_serializing_if = "Fit::is_custom")]
+    pub fit: Fit,
+}
+
+impl Default for SavedState {
+    fn default() -> Self {
+        Self {
+            path: None,
+            page: default_page(),
+            zoom: default_zoom(),
+            night: false,
+            rail: false,
+            fit: Fit::Custom,
+        }
+    }
+}
+
+impl SavedState {
+    pub fn path_buf(&self) -> Option<PathBuf> {
+        self.path
+            .as_deref()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+/// `%APPDATA%\rpdf\state.json` on Windows, with sensible fallbacks for the
+/// other platforms and for environments without a roaming profile.
+pub fn state_path() -> Option<PathBuf> {
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        return Some(PathBuf::from(appdata).join("rpdf").join("state.json"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return Some(
+            PathBuf::from(home)
+                .join(".config")
+                .join("rpdf")
+                .join("state.json"),
+        );
+    }
+    std::env::var_os("USERPROFILE").map(|profile| {
+        PathBuf::from(profile)
+            .join("AppData")
+            .join("Roaming")
+            .join("rpdf")
+            .join("state.json")
+    })
+}
+
+/// Read the saved state. A missing or malformed file is simply "nothing
+/// saved": the reader starts at the empty state rather than showing an error.
+pub fn load() -> SavedState {
+    let Some(path) = state_path() else {
+        return SavedState::default();
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return SavedState::default();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+/// Write `state` atomically enough that a crash mid-write cannot leave a
+/// truncated `state.json` behind.
+pub fn save(state: &SavedState) -> Result<()> {
+    let Some(path) = state_path() else {
+        return Ok(());
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("Could not create {}", parent.display()))?;
+    }
+
+    let mut json = serde_json::to_vec(state).context("Could not encode reader state")?;
+    json.push(b'\n');
+
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, &json).with_context(|| format!("Could not write {}", tmp.display()))?;
+    if std::fs::rename(&tmp, &path).is_err() {
+        // A rename can fail if another process briefly holds the target; a
+        // direct write still beats losing the state.
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(&path, &json)
+            .with_context(|| format!("Could not write {}", path.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_state_keeps_the_five_field_shape() {
+        let state = SavedState {
+            path: Some(r"C:\books\book.pdf".to_string()),
+            page: 8,
+            zoom: 1.0,
+            night: false,
+            rail: false,
+            fit: Fit::Custom,
+        };
+        let value: serde_json::Value =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        let object = value.as_object().unwrap();
+        assert_eq!(object.len(), 5);
+        assert_eq!(object["page"], 8);
+        assert_eq!(object["zoom"], 1.0);
+        assert!(!object.contains_key("fit"));
+    }
+
+    #[test]
+    fn fit_mode_is_serialized_when_needed() {
+        let state = SavedState {
+            path: Some(r"C:\books\book.pdf".to_string()),
+            page: 3,
+            zoom: 1.6,
+            night: true,
+            rail: true,
+            fit: Fit::Width,
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains(r#""fit":"width""#));
+        let round: SavedState = serde_json::from_str(&json).unwrap();
+        assert_eq!(state, round);
+        let legacy: SavedState =
+            serde_json::from_str(r#"{"path":"x.pdf","page":4,"zoom":1.5}"#).unwrap();
+        assert_eq!(legacy.fit, Fit::Custom);
+        assert!(!legacy.night);
+        assert!(!legacy.rail);
+    }
+}

@@ -190,8 +190,14 @@ in v2 (no cross-page drag).
 
 - `Ctrl+=` / `Ctrl+-` step 15%; `Ctrl+0` back to fit-width.
 - `Ctrl+wheel` zooms anchored at the cursor: the PDF point under the pointer
-  stays under the pointer.
-- Header shows the percentage; a click on it cycles fit-width → fit-page → 100%.
+  stays under the pointer. Notches use the same 15% step as the keyboard;
+  precise trackpad deltas zoom proportionally.
+- Header shows the effective percentage (100% = one CSS pixel per PDF point);
+  a click on it cycles fit-width → fit-page → 100%. Fit-page fits the tallest
+  page in the viewport and centres the page that was being read.
+- Fit-width and fit-page are modes, not one-off scales: resizing the window
+  keeps the page fitted. Stepping or wheeling switches to an explicit scale,
+  and `Ctrl+0` returns to fit-width.
 - Rendering stays lazy: only the visible pages re-rasterize at the new scale.
 
 ## 11. Night reading
@@ -203,14 +209,24 @@ cached PNG already carries the treatment (toggling invalidates the cache).
 
 ## 12. Persistence
 
-`%APPDATA%\rpdf\state.json`, written on close and on document change:
+`%APPDATA%\rpdf\state.json`, written whenever the persisted state changes
+(document, page, zoom, rail or night) and again on a graceful quit:
 
 ```json
 { "path": "C:\\...\\book.pdf", "page": 8, "zoom": 1.0, "night": false, "rail": false }
 ```
 
-Restoring: the app reopens that file at that page and zoom. If the file is gone,
-the empty state appears silently. Last document only — no recents list in v2.
+`page` is 1-based, like the pill. `zoom` is the effective CSS pixels per PDF
+point when the reader is at an explicit scale, and the `fit` key is omitted.
+In fit-width or fit-page mode the file also carries `"fit": "width"` or
+`"fit": "page"` so the mode is restored at the current window size rather
+than frozen at an old pixel scale. Writing goes through a temporary file so
+a crash mid-write cannot truncate the state.
+
+Restoring: the app reopens that file at that page and zoom mode, with the rail
+and night switch as they were. Explicit files on the command line take
+priority over the saved session. If the saved file is gone, the empty state
+appears silently. Last document only — no recents list in v2, no tabs.
 
 ## 13. Build order
 
@@ -218,8 +234,8 @@ the empty state appears silently. Last document only — no recents list in v2.
 |---|---|---|---|
 | **A. Visual system** | glass tokens, Geist applied everywhere, header + pill restyled, accent, acrylic backdrop, motion constants | every screen looks finished at 1× and 125% DPI | built |
 | **B. Chrome + rail** | auto-hide behaviour, glass header, thumbnails rail, `Ctrl+B`, keyboard flow | scrolling hides chrome; rail scrubs a 862-page book smoothly | built |
-| **C. Zoom + state** | cursor-anchored zoom, fit-width/fit-page cycle, `state.json` | reopening restores page + zoom; wheel zoom holds the cursor anchored | next |
-| **D. Search + selection** | text extraction, search bar, hit cycling, selection, copy | `Ctrl+F` finds a phrase in the C book and copies a paragraph | |
+| **C. Zoom + state** | cursor-anchored zoom, fit-width/fit-page cycle, `state.json` | reopening restores page + zoom; wheel zoom holds the cursor anchored | built |
+| **D. Search + selection** | text extraction, search bar, hit cycling, selection, copy | `Ctrl+F` finds a phrase in the C book and copies a paragraph | next |
 | **E. Night reading** | dim+warm post-process, toggle, persistence | cover art stays recognisable in night mode | |
 
 ## 14. Risks

@@ -7,6 +7,7 @@ use gpui::prelude::*;
 use gpui::*;
 
 use crate::document::Document;
+use crate::state::{self, Fit, SavedState};
 use crate::theme::{self, Theme};
 
 actions!(
@@ -37,6 +38,15 @@ const PAGE_GAP: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 44.0;
 /// Extra scrollable space under the last page so it can clear the pill.
 const PILL_CLEARANCE: f32 = 88.0;
+/// Bounds for the effective page scale, in CSS pixels per PDF point. Used for
+/// both fit modes and explicit zoom, so zooming in at a fit limit can never
+/// silently go backwards.
+const MIN_SCALE: f32 = 0.1;
+const MAX_SCALE: f32 = 8.0;
+/// Keyboard zoom step (and one wheel notch), as a multiplier.
+const ZOOM_STEP: f32 = 1.15;
+/// Per-pixel zoom sensitivity for precise Ctrl+wheel / trackpad gestures.
+const WHEEL_ZOOM_SENSITIVITY: f32 = 0.0022;
 /// How many rasterized pages to keep per tab.
 const CACHE_LIMIT: usize = 24;
 /// Pixels covered by one wheel "line" when the platform reports lines.
@@ -88,6 +98,36 @@ const CHROME_LEAVE_DELAY: Duration = Duration::from_millis(1200);
 /// Time constant of the chrome fade; settles in about 180 ms.
 const CHROME_FADE_TAU: f32 = 0.06;
 
+/// How the effective page scale is chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ZoomMode {
+    /// Fit the widest page to the viewport width.
+    #[default]
+    FitWidth,
+    /// Fit the tallest page inside the viewport.
+    FitPage,
+    /// Explicit scale stored in `Tab::zoom` (CSS pixels per PDF point).
+    Fixed,
+}
+
+impl ZoomMode {
+    fn from_fit(fit: Fit) -> Self {
+        match fit {
+            Fit::Custom => Self::Fixed,
+            Fit::Width => Self::FitWidth,
+            Fit::Page => Self::FitPage,
+        }
+    }
+
+    fn fit(self) -> Fit {
+        match self {
+            Self::FitWidth => Fit::Width,
+            Self::FitPage => Fit::Page,
+            Self::Fixed => Fit::Custom,
+        }
+    }
+}
+
 /// One open document. Every tab keeps its own zoom, position and page cache, so
 /// switching documents never re-renders what is already cached.
 struct Tab {
@@ -103,12 +143,20 @@ struct Tab {
     thumb_in_flight: Option<usize>,
     /// Pages whose thumbnail failed, so they are not retried every frame.
     thumb_failed: HashSet<usize>,
-    /// User zoom on top of fit-width. 1.0 = fit width.
+    /// How the scale is chosen; see `ZoomMode`.
+    zoom_mode: ZoomMode,
+    /// Effective scale, in CSS pixels per PDF point. In fit modes this is
+    /// refreshed from the last layout so it is always safe to display or save.
     zoom: f32,
     /// Page under the viewport centre.
     page: usize,
-    /// Widest page in PDF points, cached because it is read every frame.
+    /// Widest and tallest page in PDF points, cached because they are read
+    /// every frame.
     widest: f32,
+    tallest: f32,
+    /// Page to bring to the top on the next layout (used when restoring a
+    /// saved session, when the viewport size is not known yet).
+    pending_restore: Option<usize>,
     /// Scroll offset in CSS pixels from the top of the content.
     offset: f32,
     /// Where `offset` is easing to.
@@ -121,10 +169,14 @@ struct Tab {
 
 impl Tab {
     fn new(id: u64, doc: Document) -> Self {
-        let widest = (0..doc.page_count())
-            .filter_map(|index| doc.page_size(index))
-            .map(|(width, _)| width)
-            .fold(0.0_f32, f32::max);
+        let mut widest = 0.0_f32;
+        let mut tallest = 0.0_f32;
+        for index in 0..doc.page_count() {
+            if let Some((width, height)) = doc.page_size(index) {
+                widest = widest.max(width);
+                tallest = tallest.max(height);
+            }
+        }
 
         Self {
             id,
@@ -134,9 +186,12 @@ impl Tab {
             thumbs: HashMap::new(),
             thumb_in_flight: None,
             thumb_failed: HashSet::new(),
+            zoom_mode: ZoomMode::FitWidth,
             zoom: 1.0,
             page: 0,
             widest,
+            tallest,
+            pending_restore: None,
             offset: 0.0,
             target: 0.0,
             content_height: 0.0,
@@ -275,6 +330,11 @@ pub struct ReaderView {
     scroll_tau: f32,
     /// When the last scroll frame was drawn, for frame-rate independent easing.
     last_tick: Option<Instant>,
+    /// Reading switches saved in `state.json`. Night mode is wired up in
+    /// stage E; carrying it now keeps the field round-tripping through saves.
+    night: bool,
+    /// Last snapshot written to `state.json`, so unchanged state costs no I/O.
+    last_saved: Option<SavedState>,
     error: Option<SharedString>,
 }
 
@@ -304,6 +364,7 @@ impl ReaderView {
             KeyBinding::new("escape", RailDismiss, Some("Rail")),
         ]);
 
+        let saved = state::load();
         let mut this = Self {
             focus_handle: cx.focus_handle(),
             tabs: Vec::new(),
@@ -311,7 +372,7 @@ impl ReaderView {
             next_id: 0,
             scrollbar: Scrollbar::default(),
             chrome: Chrome::default(),
-            rail_open: false,
+            rail_open: saved.rail,
             rail_selection: None,
             rail_focus: cx.focus_handle(),
             rail_offset: 0.0,
@@ -323,18 +384,105 @@ impl ReaderView {
             scrolling: false,
             scroll_tau: WHEEL_TAU,
             last_tick: None,
+            night: saved.night,
+            last_saved: None,
             error: None,
         };
 
-        for path in initial_paths {
-            this.load(path, cx);
+        // Explicit command-line files win over the remembered session.
+        if initial_paths.is_empty() {
+            this.restore_session(&saved, cx);
+        } else {
+            for path in initial_paths {
+                this.load(path, cx);
+            }
         }
+        if this.tabs.is_empty() {
+            this.rail_open = false;
+        }
+        this.persist_state();
+
+        // Also make a final write on a graceful quit, after any last-moment
+        // page change that has not been rendered yet.
+        cx.on_app_quit(|this, _cx| {
+            this.persist_state();
+            async {}
+        })
+        .detach();
 
         this
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus_handle
+    }
+
+    fn snapshot_state(&self) -> SavedState {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return SavedState {
+                rail: false,
+                night: self.night,
+                ..SavedState::default()
+            };
+        };
+        let count = tab.doc.page_count();
+        let page = if count == 0 {
+            1
+        } else {
+            (tab.page + 1).min(count)
+        };
+        SavedState {
+            path: Some(tab.doc.path().to_string_lossy().into_owned()),
+            page,
+            zoom: tab.zoom,
+            night: self.night,
+            rail: self.rail_open,
+            fit: tab.zoom_mode.fit(),
+        }
+    }
+
+    /// Mirror the active document into `state.json` when anything persisted
+    /// has changed. Cheap to call often: an unchanged snapshot does no I/O.
+    fn persist_state(&mut self) {
+        let snapshot = self.snapshot_state();
+        if self.last_saved.as_ref() == Some(&snapshot) {
+            return;
+        }
+        if let Err(err) = state::save(&snapshot) {
+            eprintln!("rpdf: could not save reader state: {err:#}");
+        }
+        self.last_saved = Some(snapshot);
+    }
+
+    /// Reopen the last document at its page, zoom mode and reading switches.
+    /// A missing or unreadable file falls through to the empty state silently.
+    fn restore_session(&mut self, saved: &SavedState, cx: &mut Context<Self>) {
+        let Some(path) = saved.path_buf() else {
+            return;
+        };
+        let Ok(doc) = Document::open(&path) else {
+            return;
+        };
+
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut tab = Tab::new(id, doc);
+        tab.zoom_mode = ZoomMode::from_fit(saved.fit);
+        tab.zoom = if saved.zoom.is_finite() {
+            saved.zoom.clamp(MIN_SCALE, MAX_SCALE)
+        } else {
+            1.0
+        };
+        let count = tab.doc.page_count();
+        let page = saved.page.saturating_sub(1).min(count.saturating_sub(1));
+        tab.page = page;
+        tab.pending_restore = Some(page);
+
+        self.tabs.push(tab);
+        self.active = 0;
+        self.rail_selection = (count > 0).then_some(page);
+        self.error = None;
+        cx.notify();
     }
 
     // -------------------------------------------------------------- document
@@ -376,6 +524,7 @@ impl ReaderView {
             }
             Err(err) => self.error = Some(format!("{err:#}").into()),
         }
+        self.persist_state();
         cx.notify();
     }
 
@@ -394,6 +543,7 @@ impl ReaderView {
         self.rail_offset = 0.0;
         self.rail_target = 0.0;
         self.rail_scrolling = false;
+        self.persist_state();
         cx.notify();
     }
 
@@ -411,6 +561,7 @@ impl ReaderView {
             self.active = self.active.saturating_sub(1);
             self.rail_page = None;
         }
+        self.persist_state();
         cx.notify();
     }
 
@@ -427,11 +578,12 @@ impl ReaderView {
 
     fn scroll_to_page(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let width = window.bounds().size.width.as_f32();
+        let height = canvas_height(window);
         let active = self.active;
         let Some(tab) = self.tabs.get_mut(active) else {
             return;
         };
-        let layout = layout(tab, width);
+        let layout = layout(tab, width, height);
         let Some(&top) = layout.tops.get(index) else {
             return;
         };
@@ -440,39 +592,131 @@ impl ReaderView {
         self.start_scrolling(cx);
     }
 
-    fn set_zoom(&mut self, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
+    /// Change the zoom mode, or the explicit scale in `ZoomMode::Fixed`.
+    ///
+    /// `anchor_y` is a point in canvas coordinates (0 at the top of the page
+    /// viewport) that should keep showing the same PDF point after the zoom.
+    /// `None` anchors at the viewport centre. Switching to fit-page instead
+    /// centres the page currently under the viewport, which is what makes a
+    /// whole page land neatly in the window.
+    fn set_zoom(
+        &mut self,
+        mode: ZoomMode,
+        scale: f32,
+        anchor_y: Option<f32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let width = window.bounds().size.width.as_f32();
+        let height = canvas_height(window);
         let active = self.active;
-        let Some(tab) = self.tabs.get_mut(active) else {
+
+        {
+            let Some(tab) = self.tabs.get_mut(active) else {
+                return;
+            };
+
+            if tab.zoom_mode == mode {
+                match mode {
+                    ZoomMode::Fixed
+                        if (tab.zoom - scale.clamp(MIN_SCALE, MAX_SCALE)).abs() < 0.000_2 =>
+                    {
+                        return;
+                    }
+                    ZoomMode::FitWidth | ZoomMode::FitPage => return,
+                    ZoomMode::Fixed => {}
+                }
+            }
+
+            let before = layout(tab, width, height);
+            let count = before.tops.len();
+            let offset = tab.offset;
+            let anchor = anchor_y.unwrap_or(height * 0.5).clamp(0.0, height);
+
+            // The page under the viewport centre is the one fit-page shows.
+            let centre_page = page_at(&before, offset + height * 0.5);
+
+            let previous_mode = tab.zoom_mode;
+            tab.zoom_mode = mode;
+            if mode == ZoomMode::Fixed {
+                tab.zoom = scale.clamp(MIN_SCALE, MAX_SCALE);
+            }
+
+            let after = layout(tab, width, height);
+            let max = (after.total + PILL_CLEARANCE - height).max(0.0);
+            let target = if mode == ZoomMode::FitPage && previous_mode != ZoomMode::FitPage {
+                let top = after.tops.get(centre_page).copied().unwrap_or(0.0);
+                let page_h = after.heights.get(centre_page).copied().unwrap_or(0.0);
+                top - (height - page_h) * 0.5
+            } else {
+                zoom_offset(&before, &after, offset, anchor)
+            }
+            .clamp(0.0, max);
+
+            tab.zoom = after.scale;
+            tab.content_height = after.total + PILL_CLEARANCE;
+            tab.view_height = height;
+            tab.target = target;
+            // Zoom is not a scroll: the layout is already at the new scale, so
+            // an eased offset would read as a slide on top of the zoom.
+            tab.offset = target;
+
+            if count > 0 {
+                let centre = target + height * 0.5;
+                tab.page = after
+                    .tops
+                    .partition_point(|&top| top <= centre)
+                    .saturating_sub(1)
+                    .min(count - 1);
+            }
+        }
+
+        self.scrolling = false;
+        self.persist_state();
+        cx.notify();
+    }
+
+    /// Ctrl+wheel zooms around the pointer, keeping the PDF line under the
+    /// cursor where it is. Notches use the same 15% step as the keyboard;
+    /// precise trackpad deltas zoom proportionally.
+    fn zoom_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let width = window.bounds().size.width.as_f32();
+        let height = canvas_height(window);
+        let Some(current) = self
+            .tabs
+            .get(self.active)
+            .map(|tab| page_scale(tab, width, height))
+        else {
             return;
         };
 
-        // Keep the reader at the same fraction of the current page. The
-        // distance into the page is in old pixels, so it scales with the page.
-        let anchor = tab.page;
-        let before = layout(tab, width);
-        let into_page = tab.offset - before.tops.get(anchor).copied().unwrap_or(0.0);
+        let factor = match event.delta {
+            ScrollDelta::Lines(lines) => ZOOM_STEP.powf(lines.y),
+            ScrollDelta::Pixels(delta) => (delta.y.as_f32() * WHEEL_ZOOM_SENSITIVITY).exp(),
+        };
+        if !factor.is_finite() || (factor - 1.0).abs() < 1e-6 {
+            return;
+        }
+        let next = (current * factor).clamp(MIN_SCALE, MAX_SCALE);
+        if (next - current).abs() < 0.000_2 {
+            return;
+        }
 
-        tab.zoom = zoom.clamp(0.25, 6.0);
-
-        let after = layout(tab, width);
-        let ratio = after.scale / before.scale.max(0.000_1);
-        let target = after.tops.get(anchor).copied().unwrap_or(0.0) + into_page * ratio;
-        tab.content_height = after.total + PILL_CLEARANCE;
-        tab.target = target.clamp(0.0, tab.max_offset());
-        // Zoom is not a scroll: the layout is already at the new scale, so an
-        // eased offset would read as a slide on top of the zoom.
-        tab.offset = tab.target;
-        self.scrolling = false;
-        cx.notify();
+        let anchor_y = (event.position.y.as_f32() - HEADER_HEIGHT).clamp(0.0, height);
+        self.set_zoom(ZoomMode::Fixed, next, Some(anchor_y), window, cx);
     }
 
     // -------------------------------------------------------------- scrolling
 
     fn on_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // Scrolling the document means the reader has the floor again.
+        // Scrolling or zooming the document means the reader has the floor again.
         if self.rail_open && self.rail_focus.is_focused(window) {
             window.focus(&self.focus_handle, cx);
+        }
+        if event.modifiers.secondary(cx) {
+            self.zoom_wheel(event, window, cx);
+            cx.stop_propagation();
+            return;
         }
 
         let pixels = match event.delta {
@@ -904,7 +1148,7 @@ impl ReaderView {
         .detach();
     }
 
-    fn header(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn header(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let has_doc = !self.tabs.is_empty();
         let many = self.tabs.len() > 1;
         let hidden = self.chrome.opacity <= 0.02;
@@ -999,7 +1243,7 @@ impl ReaderView {
                     .gap(px(6.0))
                     .h_full()
                     .pr(px(4.0))
-                    .children(has_doc.then(|| self.zoom_controls(theme, cx)))
+                    .children(has_doc.then(|| self.zoom_controls(theme, window, cx)))
                     .children(has_doc.then(|| self.rail_toggle(theme, cx)))
                     .child(control_button(
                         "open",
@@ -1013,12 +1257,13 @@ impl ReaderView {
             .into_any_element()
     }
 
-    fn zoom_controls(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let zoom = self
-            .tabs
-            .get(self.active)
-            .map(|tab| tab.zoom)
-            .unwrap_or(1.0);
+    fn zoom_controls(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let zoom = self.current_scale(window);
 
         div()
             .flex()
@@ -1032,21 +1277,23 @@ impl ReaderView {
                 "−",
                 theme,
                 cx.listener(|this, _, window, cx| {
-                    this.set_zoom(this.current_zoom() / 1.15, window, cx)
+                    let scale = this.current_scale(window) / ZOOM_STEP;
+                    this.set_zoom(ZoomMode::Fixed, scale, None, window, cx)
                 }),
             ))
             .child(chip_button(
                 "zoom-reset",
                 format!("{:.0}%", zoom * 100.0),
                 theme,
-                cx.listener(|this, _, window, cx| this.set_zoom(1.0, window, cx)),
+                cx.listener(Self::cycle_zoom_mode),
             ))
             .child(chip_button(
                 "zoom-in",
                 "+",
                 theme,
                 cx.listener(|this, _, window, cx| {
-                    this.set_zoom(this.current_zoom() * 1.15, window, cx)
+                    let scale = this.current_scale(window) * ZOOM_STEP;
+                    this.set_zoom(ZoomMode::Fixed, scale, None, window, cx)
                 }),
             ))
     }
@@ -1141,7 +1388,7 @@ impl ReaderView {
 
     fn canvas(&mut self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let width = window.bounds().size.width.as_f32();
-        let height = (window.bounds().size.height.as_f32() - HEADER_HEIGHT).max(120.0);
+        let height = canvas_height(window);
 
         if self.tabs.is_empty() {
             return div()
@@ -1156,7 +1403,7 @@ impl ReaderView {
         let active = self.active;
         let (scale, tops, heights, total) = {
             let tab = &self.tabs[active];
-            let layout = layout(tab, width);
+            let layout = layout(tab, width, height);
             (layout.scale, layout.tops, layout.heights, layout.total)
         };
 
@@ -1165,7 +1412,25 @@ impl ReaderView {
             let tab = &mut self.tabs[active];
             tab.view_height = height;
             tab.content_height = total + PILL_CLEARANCE;
+            // Keep the cached effective scale current for fit modes, which
+            // depend on the viewport size.
+            tab.zoom = scale;
             let max = tab.max_offset();
+
+            if let Some(index) = tab.pending_restore.take() {
+                let index = index.min(tab.doc.page_count().saturating_sub(1));
+                let top = tops.get(index).copied().unwrap_or(0.0);
+                let target = if tab.zoom_mode == ZoomMode::FitPage {
+                    let page_h = heights.get(index).copied().unwrap_or(0.0);
+                    top - (height - page_h) * 0.5
+                } else {
+                    top
+                };
+                tab.page = index;
+                tab.offset = target.clamp(0.0, max);
+                tab.target = tab.offset;
+            }
+
             tab.target = tab.target.min(max);
             tab.offset = tab.offset.min(max);
             tab.offset
@@ -1197,6 +1462,9 @@ impl ReaderView {
         if let Some(index) = tops.iter().rposition(|top| *top <= centre) {
             self.tabs[active].page = index;
         }
+        // No-op most frames; writes when the page, zoom, rail or document has
+        // actually changed since the last snapshot.
+        self.persist_state();
 
         for index in first..=last {
             self.request_page(index, scale, cx);
@@ -1614,10 +1882,13 @@ impl ReaderView {
             ))
     }
 
-    fn current_zoom(&self) -> f32 {
+    /// Effective CSS pixels per PDF point at the current window size.
+    fn current_scale(&self, window: &Window) -> f32 {
+        let width = window.bounds().size.width.as_f32();
+        let height = canvas_height(window);
         self.tabs
             .get(self.active)
-            .map(|tab| tab.zoom)
+            .map(|tab| page_scale(tab, width, height))
             .unwrap_or(1.0)
     }
 
@@ -1644,15 +1915,30 @@ impl ReaderView {
     }
 
     fn zoom_in(&mut self, _: &ZoomIn, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_zoom(self.current_zoom() * 1.15, window, cx);
+        let scale = self.current_scale(window) * ZOOM_STEP;
+        self.set_zoom(ZoomMode::Fixed, scale, None, window, cx);
     }
 
     fn zoom_out(&mut self, _: &ZoomOut, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_zoom(self.current_zoom() / 1.15, window, cx);
+        let scale = self.current_scale(window) / ZOOM_STEP;
+        self.set_zoom(ZoomMode::Fixed, scale, None, window, cx);
     }
 
     fn reset_zoom(&mut self, _: &ResetZoom, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_zoom(1.0, window, cx);
+        self.set_zoom(ZoomMode::FitWidth, 1.0, None, window, cx);
+    }
+
+    /// Clicking the percentage cycles fit-width → fit-page → 100% → fit-width.
+    fn cycle_zoom_mode(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let (mode, scale) = match tab.zoom_mode {
+            ZoomMode::FitWidth => (ZoomMode::FitPage, 1.0),
+            ZoomMode::FitPage => (ZoomMode::Fixed, 1.0),
+            ZoomMode::Fixed => (ZoomMode::FitWidth, 1.0),
+        };
+        self.set_zoom(mode, scale, None, window, cx);
     }
 
     fn open_document(&mut self, _: &OpenDocument, window: &mut Window, cx: &mut Context<Self>) {
@@ -1700,6 +1986,7 @@ impl ReaderView {
             self.rail_selection = None;
             window.focus(&self.focus_handle, cx);
         }
+        self.persist_state();
         cx.notify();
     }
 
@@ -1750,7 +2037,7 @@ impl Render for ReaderView {
         let theme = Theme::for_appearance(cx.window_appearance());
         self.advance_motion(window);
 
-        let header = self.header(theme, cx);
+        let header = self.header(theme, window, cx);
         let canvas = self.canvas(theme, window, cx);
         let rail = self.rail_open.then(|| self.rail(theme, window, cx));
 
@@ -1825,7 +2112,12 @@ impl Render for ReaderView {
 
 // ------------------------------------------------------------------ helpers
 
-/// Vertical metrics for one tab at one viewport width.
+/// Height of the page viewport below the header, in CSS pixels.
+fn canvas_height(window: &Window) -> f32 {
+    (window.bounds().size.height.as_f32() - HEADER_HEIGHT).max(120.0)
+}
+
+/// Vertical metrics for one tab at one viewport size.
 struct Layout {
     scale: f32,
     /// Distance from the top of the content to each page.
@@ -1834,17 +2126,33 @@ struct Layout {
     total: f32,
 }
 
-/// Effective CSS pixels per PDF point (fit-width * user zoom).
-fn page_scale(tab: &Tab, viewport_width: f32) -> f32 {
-    if tab.widest <= 0.0 {
-        return 1.0;
-    }
-    let available = (viewport_width - PAGE_GUTTER * 2.0).max(240.0);
-    (available / tab.widest * tab.zoom).clamp(0.05, 8.0)
+/// Effective CSS pixels per PDF point for the current zoom mode.
+fn page_scale(tab: &Tab, viewport_width: f32, viewport_height: f32) -> f32 {
+    let available_w = (viewport_width - PAGE_GUTTER * 2.0).max(240.0);
+    let fit_width = if tab.widest > 0.0 {
+        available_w / tab.widest
+    } else {
+        1.0
+    };
+
+    let scale = match tab.zoom_mode {
+        ZoomMode::FitWidth => fit_width,
+        ZoomMode::FitPage => {
+            let available_h = (viewport_height - PAGE_GUTTER * 2.0).max(160.0);
+            let fit_height = if tab.tallest > 0.0 {
+                available_h / tab.tallest
+            } else {
+                fit_width
+            };
+            fit_width.min(fit_height)
+        }
+        ZoomMode::Fixed => tab.zoom,
+    };
+    scale.clamp(MIN_SCALE, MAX_SCALE)
 }
 
-fn layout(tab: &Tab, viewport_width: f32) -> Layout {
-    let scale = page_scale(tab, viewport_width);
+fn layout(tab: &Tab, viewport_width: f32, viewport_height: f32) -> Layout {
+    let scale = page_scale(tab, viewport_width, viewport_height);
     let count = tab.doc.page_count();
     let mut tops = Vec::with_capacity(count);
     let mut heights = Vec::with_capacity(count);
@@ -1865,6 +2173,36 @@ fn layout(tab: &Tab, viewport_width: f32) -> Layout {
         heights,
         total,
     }
+}
+
+/// Index of the page containing content coordinate `y`; the last page is
+/// sticky below the end of the document.
+fn page_at(layout: &Layout, y: f32) -> usize {
+    let count = layout.tops.len();
+    if count == 0 {
+        return 0;
+    }
+    layout
+        .tops
+        .partition_point(|&top| top <= y)
+        .saturating_sub(1)
+        .min(count - 1)
+}
+
+/// The scroll offset at the new scale that keeps the PDF point under
+/// `anchor` (a canvas y, 0 at the top of the viewport) where it was. The
+/// caller clamps the result to the new content bounds.
+fn zoom_offset(before: &Layout, after: &Layout, offset: f32, anchor: f32) -> f32 {
+    if before.tops.is_empty() || after.tops.is_empty() {
+        return 0.0;
+    }
+    let point = offset + anchor;
+    let page = page_at(before, point);
+    let old_h = before.heights[page].max(0.001);
+    let fraction = (point - before.tops[page]) / old_h;
+    let new_top = after.tops.get(page).copied().unwrap_or(0.0);
+    let new_h = after.heights.get(page).copied().unwrap_or(0.0);
+    new_top + fraction * new_h - anchor
 }
 
 fn prune_cache(tab: &mut Tab) {
@@ -2104,4 +2442,92 @@ fn empty_state(theme: Theme, cx: &mut Context<ReaderView>) -> impl IntoElement {
                         .child("Ctrl O"),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Layout, PAGE_GAP, PAGE_GUTTER, page_at, zoom_offset};
+
+    fn stacked(scale: f32, page_heights: &[f32]) -> Layout {
+        let count = page_heights.len();
+        let mut tops = Vec::with_capacity(count);
+        let mut heights = Vec::with_capacity(count);
+        let mut cursor = PAGE_GUTTER;
+        for &height in page_heights {
+            let height = height * scale;
+            tops.push(cursor);
+            heights.push(height);
+            cursor += height + PAGE_GAP;
+        }
+        Layout {
+            scale,
+            tops,
+            heights,
+            total: cursor - PAGE_GAP + PAGE_GUTTER,
+        }
+    }
+
+    #[test]
+    fn cursor_zoom_keeps_the_same_pdf_point_under_the_pointer() {
+        let before = stacked(1.0, &[800.0, 800.0]);
+        let after = stacked(2.0, &[800.0, 800.0]);
+        let offset = 120.0;
+        let anchor = 300.0;
+        let point = offset + anchor;
+        let page = page_at(&before, point);
+        let fraction = (point - before.tops[page]) / before.heights[page];
+
+        let new_offset = zoom_offset(&before, &after, offset, anchor);
+        let new_point = new_offset + anchor;
+        let new_page = page_at(&after, new_point);
+        let new_fraction = (new_point - after.tops[new_page]) / after.heights[new_page];
+
+        assert_eq!((page, new_page), (0, 0));
+        assert!((fraction - new_fraction).abs() < 1e-5);
+    }
+
+    #[test]
+    fn cursor_zoom_works_on_a_later_page() {
+        let before = stacked(1.0, &[800.0, 800.0, 800.0]);
+        let after = stacked(1.5, &[800.0, 800.0, 800.0]);
+        let offset = 1400.0;
+        let anchor = 200.0;
+        let point = offset + anchor;
+        let page = page_at(&before, point);
+        let fraction = (point - before.tops[page]) / before.heights[page];
+
+        let new_offset = zoom_offset(&before, &after, offset, anchor);
+        let new_point = new_offset + anchor;
+        let new_page = page_at(&after, new_point);
+        let new_fraction = (new_point - after.tops[new_page]) / after.heights[new_page];
+
+        assert_eq!((page, new_page), (1, 1));
+        assert!((fraction - new_fraction).abs() < 1e-5);
+    }
+
+    #[test]
+    fn zooming_out_keeps_the_same_page_fraction() {
+        let before = stacked(2.0, &[700.0, 700.0]);
+        let after = stacked(1.0, &[700.0, 700.0]);
+        let offset = 1700.0;
+        let anchor = 500.0;
+        let point = offset + anchor;
+        let page = page_at(&before, point);
+        let fraction = (point - before.tops[page]) / before.heights[page];
+
+        let new_offset = zoom_offset(&before, &after, offset, anchor);
+        let new_point = new_offset + anchor;
+        let new_page = page_at(&after, new_point);
+        let new_fraction = (new_point - after.tops[new_page]) / after.heights[new_page];
+
+        assert_eq!((page, new_page), (1, 1));
+        assert!((fraction - new_fraction).abs() < 1e-5);
+    }
+
+    #[test]
+    fn page_at_clamps_before_and_after_the_stack() {
+        let layout = stacked(1.0, &[800.0, 800.0]);
+        assert_eq!(page_at(&layout, 0.0), 0);
+        assert_eq!(page_at(&layout, 10_000.0), 1);
+    }
 }

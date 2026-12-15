@@ -14,6 +14,10 @@ Stage B adds the reading chrome: the glass header and thumbnail rail fade away
 while you read and return on intent, and the rail renders page thumbnails
 lazily to scrub a long document.
 
+Stage C adds cursor-anchored `Ctrl+wheel` zoom, fit-width / fit-page / 100%
+cycling on the zoom percentage, and last-document persistence in
+`%APPDATA%\rpdf\state.json` (page, zoom mode, rail and night switch).
+
 The v2 direction — soft glass chrome, bundled Geist, thumbnails rail, search,
 selection, night reading — is specified in [DESIGN.md](DESIGN.md); the longer
 roadmap lives in [PLAN.md](PLAN.md).
@@ -47,8 +51,10 @@ its own tab; `cargo run -- a.pdf b.pdf` opens both at launch.
 | `Ctrl+W` | Close the current tab |
 | `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next / previous tab |
 | `←` / `→`, `↑` / `↓` | Previous / next page |
-| `Ctrl+=`, `Ctrl+-` | Zoom in / out |
-| `Ctrl+0` | Reset zoom |
+| `Ctrl+=`, `Ctrl+-` | Zoom in / out (15% steps) |
+| `Ctrl+wheel` | Zoom anchored at the pointer |
+| Click the zoom percentage | Cycle fit-width → fit-page → 100% |
+| `Ctrl+0` | Fit width |
 | Wheel | Smooth scroll (eased, trackpads included) |
 | Scrollbar drag | Scrub the document directly |
 | Scrollbar track click | Jump to that position, animated |
@@ -71,6 +77,7 @@ src/
 ├── main.rs        entry point
 ├── app.rs         window setup
 ├── platform.rs    Windows window polish (no system outline)
+├── state.rs       last-document persistence (%APPDATA%\rpdf\state.json)
 ├── theme.rs       light/dark palette
 ├── document.rs    PDF open + background page rendering
 └── ui/reader.rs   reader view, layout, actions
