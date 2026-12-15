@@ -36,9 +36,12 @@ produce a jump.
 
 Native scrolling is deliberately not used. The canvas clips its content and the
 page column is translated by the offset, which gives the virtualizer an exact
-number to work from and leaves room for chrome that fades independently. A 3 px
-indicator on the right edge shows position while the content is taller than the
-viewport.
+number to work from and leaves room for chrome that fades independently. In
+place of the native scrollbar there is an owned one: a 14 px hit strip on the
+right edge holding a 5 px thumb that grows to 8 px and brightens on hover or
+drag. Dragging is direct manipulation — the thumb stays under the pointer — while
+clicking the track eases to that position on the same curve as a page jump. The
+thumb never disappears entirely, so a mouse user always has something to grab.
 
 ## 2.2 Tabs
 

@@ -46,6 +46,8 @@ its own tab; `cargo run -- a.pdf b.pdf` opens both at launch.
 | `Ctrl+=`, `Ctrl+-` | Zoom in / out |
 | `Ctrl+0` | Reset zoom |
 | Wheel | Smooth scroll (eased, trackpads included) |
+| Scrollbar drag | Scrub the document directly |
+| Scrollbar track click | Jump to that position, animated |
 
 ## Stack
 

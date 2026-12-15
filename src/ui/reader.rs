@@ -44,6 +44,19 @@ const TRACKPAD_TAU: f32 = 0.028;
 const MAX_FRAME_SECS: f32 = 0.05;
 /// Below this distance the ease snaps to the target and stops.
 const MIN_STEP: f32 = 0.35;
+/// Width of the scrollbar's interactive strip, in CSS pixels.
+const SCROLLBAR_HIT_W: f32 = 14.0;
+/// Thumb width at rest and while hovered or dragged.
+const SCROLLBAR_THUMB_W: f32 = 5.0;
+const SCROLLBAR_THUMB_W_ACTIVE: f32 = 8.0;
+/// Distance from the top and bottom of the viewport to the scrollbar track.
+const SCROLLBAR_INSET: f32 = 8.0;
+/// Shortest thumb, so a long document still has something to grab.
+const SCROLLBAR_MIN_THUMB: f32 = 36.0;
+/// Thumb opacity when untouched, so the bar always reads as a handle.
+const SCROLLBAR_REST_OPACITY: f32 = 0.35;
+/// Time constant of the scrollbar's hover fade, in seconds.
+const FADE_TAU: f32 = 0.055;
 
 /// One open document. Every tab keeps its own zoom, position and page cache, so
 /// switching documents never re-renders what is already cached.
@@ -102,11 +115,34 @@ impl Tab {
     }
 }
 
+/// Track and thumb geometry for the scrollbar, in canvas coordinates.
+struct ScrollMetrics {
+    track_y: f32,
+    track_h: f32,
+    thumb_y: f32,
+    thumb_h: f32,
+}
+
+/// The scrollbar is drawn from the active tab every frame, but a drag needs a
+/// little memory of its own: where inside the thumb the pointer landed, and how
+/// lit the bar currently is.
+#[derive(Default)]
+struct Scrollbar {
+    /// Pointer offset inside the thumb while dragging, in CSS pixels. `None`
+    /// when no drag is in progress.
+    grab: Option<f32>,
+    /// True while the pointer is over the bar's hit strip.
+    hovered: bool,
+    /// Eased emphasis, 0 at rest and 1 when hovered or dragged.
+    lit: f32,
+}
+
 pub struct ReaderView {
     focus_handle: FocusHandle,
     tabs: Vec<Tab>,
     active: usize,
     next_id: u64,
+    scrollbar: Scrollbar,
     /// True while an easing loop is running.
     scrolling: bool,
     /// Time constant for the current gesture: wheel notches glide longer than
@@ -140,6 +176,7 @@ impl ReaderView {
             tabs: Vec::new(),
             active: 0,
             next_id: 0,
+            scrollbar: Scrollbar::default(),
             scrolling: false,
             scroll_tau: WHEEL_TAU,
             last_tick: None,
@@ -294,16 +331,12 @@ impl ReaderView {
         cx.stop_propagation();
     }
 
-    /// Ease the active tab's viewport towards its target.
+    /// One frame of reader motion: the viewport ease and the scrollbar fade.
     ///
     /// Called from `render`, then asks the window for the next animation frame,
     /// so the motion is paced by the display rather than by a timer. Setting a
     /// target during the ease simply bends the curve; wheel notches accumulate.
-    fn advance_scroll(&mut self, window: &mut Window) {
-        if !self.scrolling {
-            return;
-        }
-
+    fn advance_motion(&mut self, window: &mut Window) {
         let now = Instant::now();
         let dt = self
             .last_tick
@@ -312,24 +345,51 @@ impl ReaderView {
             .clamp(0.000_5, MAX_FRAME_SECS);
         self.last_tick = Some(now);
 
+        let mut animating = false;
+        if self.scrolling {
+            animating |= self.step_scroll(dt);
+        }
+
+        // The thumb rests faint and lights up on hover, drag, or any scroll.
+        let target = if self.scrolling || self.scrollbar.hovered || self.scrollbar.grab.is_some() {
+            1.0
+        } else {
+            0.0
+        };
+        let lit = self.scrollbar.lit;
+        if (target - lit).abs() > 0.004 {
+            self.scrollbar.lit = lit + (target - lit) * (1.0 - (-dt / FADE_TAU).exp());
+            animating = true;
+        } else {
+            self.scrollbar.lit = target;
+        }
+
+        if animating {
+            window.request_animation_frame();
+        } else {
+            self.last_tick = None;
+        }
+    }
+
+    /// Ease the active tab's viewport one step towards its target.
+    fn step_scroll(&mut self, dt: f32) -> bool {
         let active = self.active;
         let Some(tab) = self.tabs.get_mut(active) else {
             self.scrolling = false;
-            return;
+            return false;
         };
 
         let remaining = tab.target - tab.offset;
         if remaining.abs() < MIN_STEP {
             tab.offset = tab.target;
             self.scrolling = false;
-            self.last_tick = None;
-            return;
+            return false;
         }
 
         // Exponential approach in real time: same feel at 60, 120 or 144 Hz,
         // and a dropped frame cannot produce a visible jump.
         tab.offset += remaining * (1.0 - (-dt / self.scroll_tau).exp());
-        window.request_animation_frame();
+        true
     }
 
     fn start_scrolling(&mut self, cx: &mut Context<Self>) {
@@ -338,6 +398,83 @@ impl ReaderView {
         }
         self.scrolling = true;
         cx.notify();
+    }
+
+    // -------------------------------------------------------------- scrollbar
+
+    fn scrollbar_hover(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        if self.scrollbar.hovered != *hovered {
+            self.scrollbar.hovered = *hovered;
+            cx.notify();
+        }
+    }
+
+    fn scrollbar_press(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let Some(metrics) = scrollbar_metrics(tab) else {
+            return;
+        };
+
+        let y = event.position.y.as_f32() - HEADER_HEIGHT;
+        if y >= metrics.thumb_y && y <= metrics.thumb_y + metrics.thumb_h {
+            self.scrollbar.grab = Some(y - metrics.thumb_y);
+            cx.notify();
+            return;
+        }
+
+        // Track click: send the viewport to the clicked position through the
+        // same ease as a page jump, and leave the thumb under the pointer so a
+        // drag can start from there.
+        let Some(offset) = scrollbar_offset(tab, y, metrics.thumb_h * 0.5) else {
+            return;
+        };
+        let tab = &mut self.tabs[self.active];
+        tab.jump_to(offset);
+        self.scrollbar.grab = Some(metrics.thumb_h * 0.5);
+        self.start_scrolling(cx);
+    }
+
+    /// Continue a scrollbar drag. Registered on the root, so the thumb keeps
+    /// following the pointer even when it leaves the bar's narrow strip.
+    fn scrollbar_drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(grab) = self.scrollbar.grab else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.scrollbar.grab = None;
+            cx.notify();
+            return;
+        }
+
+        let active = self.active;
+        let Some(tab) = self.tabs.get_mut(active) else {
+            return;
+        };
+        let y = event.position.y.as_f32() - HEADER_HEIGHT;
+        let Some(offset) = scrollbar_offset(tab, y, grab) else {
+            return;
+        };
+        // Dragging is direct manipulation: the thumb stays under the pointer,
+        // so the viewport follows without an ease of its own.
+        tab.offset = offset;
+        tab.target = offset;
+        self.scrolling = false;
+        cx.notify();
+    }
+
+    fn release_scrollbar(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.scrollbar.grab.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// A drag that leaves the window never sees its mouse-up, so drop it here.
+    fn leave_window(&mut self, _: &MouseExitEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.scrollbar.grab.take().is_some() {
+            cx.notify();
+        }
     }
 
     // ---------------------------------------------------------------- render
@@ -699,7 +836,7 @@ impl ReaderView {
         let bottom_spacer =
             (total - (tops[last] + heights[last] + PAGE_GAP)).max(0.0) + PILL_CLEARANCE;
 
-        let indicator = scroll_indicator(theme, offset, height, total + PILL_CLEARANCE);
+        let indicator = self.scrollbar(theme, cx);
 
         div()
             .id("page-canvas")
@@ -721,6 +858,40 @@ impl ReaderView {
             )
             .children(indicator)
             .into_any_element()
+    }
+
+    /// The scrollbar: a wide invisible strip that receives the pointer, with a
+    /// growing, brightening thumb inside it.
+    fn scrollbar(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tab = self.tabs.get(self.active)?;
+        let metrics = scrollbar_metrics(tab)?;
+        let lit = self.scrollbar.lit;
+        let width = SCROLLBAR_THUMB_W + (SCROLLBAR_THUMB_W_ACTIVE - SCROLLBAR_THUMB_W) * lit;
+        let opacity = SCROLLBAR_REST_OPACITY + (1.0 - SCROLLBAR_REST_OPACITY) * lit;
+
+        Some(
+            div()
+                .id("scrollbar")
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .w(px(SCROLLBAR_HIT_W))
+                .on_hover(cx.listener(Self::scrollbar_hover))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::scrollbar_press))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(metrics.thumb_y))
+                        .left(px((SCROLLBAR_HIT_W - width) * 0.5))
+                        .w(px(width))
+                        .h(px(metrics.thumb_h))
+                        .rounded_full()
+                        .bg(theme.muted)
+                        .opacity(opacity),
+                )
+                .into_any_element(),
+        )
     }
 
     fn pill(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -838,9 +1009,10 @@ impl ReaderView {
 impl Render for ReaderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::for_appearance(cx.window_appearance());
-        self.advance_scroll(window);
+        self.advance_motion(window);
 
         div()
+            .id("reader-root")
             .relative()
             .flex()
             .flex_col()
@@ -859,6 +1031,9 @@ impl Render for ReaderView {
             .on_action(cx.listener(Self::close_tab_action))
             .on_action(cx.listener(Self::next_tab_action))
             .on_action(cx.listener(Self::prev_tab_action))
+            .on_mouse_move(cx.listener(Self::scrollbar_drag))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release_scrollbar))
+            .on_mouse_exit(cx.listener(Self::leave_window))
             .child(self.header(theme, cx))
             .child(self.canvas(theme, window, cx))
             .when_some(self.error.clone(), |this, error| {
@@ -955,34 +1130,37 @@ fn prune_cache(tab: &mut Tab) {
     }
 }
 
-fn scroll_indicator(
-    theme: Theme,
-    offset: f32,
-    view_height: f32,
-    content_height: f32,
-) -> Option<AnyElement> {
-    let max = content_height - view_height;
-    if max <= 1.0 || view_height <= 0.0 {
+fn scrollbar_metrics(tab: &Tab) -> Option<ScrollMetrics> {
+    let view = tab.view_height;
+    let content = tab.content_height;
+    let max = content - view;
+    if max <= 1.0 || view <= 0.0 {
         return None;
     }
 
-    let inset = 12.0;
-    let track = (view_height - inset * 2.0).max(1.0);
-    let bar = (view_height * view_height / content_height).clamp(36.0, track);
-    let y = inset + (offset / max) * (track - bar);
+    let track_y = SCROLLBAR_INSET;
+    let track_h = (view - SCROLLBAR_INSET * 2.0).max(1.0);
+    let thumb_h = (view * view / content).clamp(SCROLLBAR_MIN_THUMB, track_h);
+    let ratio = (tab.offset / max).clamp(0.0, 1.0);
 
-    Some(
-        div()
-            .absolute()
-            .right(px(4.0))
-            .top(px(y))
-            .w(px(3.0))
-            .h(px(bar))
-            .rounded_full()
-            .bg(theme.muted)
-            .opacity(0.35)
-            .into_any_element(),
-    )
+    Some(ScrollMetrics {
+        track_y,
+        track_h,
+        thumb_y: track_y + ratio * (track_h - thumb_h),
+        thumb_h,
+    })
+}
+
+/// The offset a drag implies, given the pointer position in canvas coordinates
+/// and how far into the thumb it grabbed.
+fn scrollbar_offset(tab: &Tab, pointer_y: f32, grab: f32) -> Option<f32> {
+    let metrics = scrollbar_metrics(tab)?;
+    let travel = metrics.track_h - metrics.thumb_h;
+    if travel <= 0.0 {
+        return None;
+    }
+    let ratio = ((pointer_y - grab - metrics.track_y) / travel).clamp(0.0, 1.0);
+    Some(ratio * tab.max_offset())
 }
 
 fn scale_bucket(scale: f32) -> i32 {
