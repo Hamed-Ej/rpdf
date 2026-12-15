@@ -98,4 +98,17 @@ impl Document {
 
         Ok(RenderedPage { png })
     }
+
+    /// Extract the positioned text of one page, in PDF points with a
+    /// top-left, y-down origin.
+    ///
+    /// CPU-bound: call this from a background task, never from `render`.
+    pub fn extract_text(&self, index: usize) -> Result<crate::text::PageText> {
+        let page = self
+            .pdf
+            .pages()
+            .get(index)
+            .with_context(|| format!("Page {} is out of range", index + 1))?;
+        Ok(crate::text::extract_page(page))
+    }
 }

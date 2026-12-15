@@ -18,6 +18,12 @@ Stage C adds cursor-anchored `Ctrl+wheel` zoom, fit-width / fit-page / 100%
 cycling on the zoom percentage, and last-document persistence in
 `%APPDATA%\rpdf\state.json` (page, zoom mode, rail and night switch).
 
+Stage D adds text search and selection: `Ctrl+F` opens a live search bar over
+the canvas, hits are tinted and the current one outlined, drag or click to
+select text on a page, and `Ctrl+C` copies it with line breaks preserved. Text
+is extracted lazily in the background from hayro glyph runs, so a long book
+starts reporting hits while later pages are still being indexed.
+
 The v2 direction — soft glass chrome, bundled Geist, thumbnails rail, search,
 selection, night reading — is specified in [DESIGN.md](DESIGN.md); the longer
 roadmap lives in [PLAN.md](PLAN.md).
@@ -62,6 +68,14 @@ its own tab; `cargo run -- a.pdf b.pdf` opens both at launch.
 | `↑` / `↓` in the rail | Move the thumbnail selection |
 | `Enter` in the rail | Jump to the selected page |
 | `Esc` in the rail | Return focus to the page |
+| `Ctrl+F` | Open / focus search |
+| `Enter`, `Shift+Enter` | Next / previous search hit (also `↑` / `↓`) |
+| `Esc` in search | Close search and clear highlights |
+| Drag on a page | Select text |
+| Double / triple click | Select a word / line |
+| `Ctrl+C` | Copy the selection |
+| `Ctrl+A` | Select all text on the current page |
+| `Esc` in the reader | Clear the selection (or close search) |
 | Move to the top edge | Bring the hidden header and rail back |
 
 ## Stack
@@ -80,6 +94,7 @@ src/
 ├── state.rs       last-document persistence (%APPDATA%\rpdf\state.json)
 ├── theme.rs       light/dark palette
 ├── document.rs    PDF open + background page rendering
+├── text.rs        glyph-run text extraction, search index, selection model
 └── ui/reader.rs   reader view, layout, actions
 
 assets/

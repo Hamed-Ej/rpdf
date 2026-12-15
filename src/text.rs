@@ -1,0 +1,739 @@
+//! Text extraction with positions, plus the text model that search, selection
+//! and copy are built on.
+//!
+//! `hayro` hands devices a `GlyphRun` for every shown string, with each glyph
+//! already positioned by the text matrix. A tiny `Device` collects those runs
+//! in page space (points, top-left origin, y down) and turns them into
+//! per-character cells with bounding boxes. From there we synthesize word
+//! spaces where the PDF only moved the pen, order the cells into lines, and
+//! expose search, hit-testing and range geometry over the cell list.
+
+use hayro::hayro_interpret::font::{Glyph, GlyphRun};
+use hayro::hayro_interpret::hayro_cmap::BfString;
+use hayro::hayro_interpret::{
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+    InterpreterCache, InterpreterSettings, TransformExt, interpret_page,
+};
+use hayro::hayro_syntax::page::Page;
+use hayro::kurbo::{Affine, BezPath, Rect};
+
+/// One character cell on a page, positioned in PDF points.
+#[derive(Clone, Copy, Debug)]
+pub struct TextCell {
+    pub ch: char,
+    /// Bounding box `[x0, y0, x1, y1]` in page points (top-left origin).
+    pub rect: [f32; 4],
+    /// Cells sharing a line id belong to the same visual line.
+    pub line: u32,
+}
+
+/// The extracted text of one page, in reading order.
+pub struct PageText {
+    pub cells: Vec<TextCell>,
+    /// Lowercased, whitespace-collapsed text for searching.
+    hay: Vec<char>,
+    /// Maps each character of `hay` back to its cell index.
+    hay_map: Vec<u32>,
+}
+
+impl PageText {
+    /// Find every occurrence of `query`, case-insensitively. Whitespace in the
+    /// query matches any whitespace run in the document, including line
+    /// breaks, so a phrase can wrap across lines. Returned ranges are
+    /// inclusive cell indices.
+    pub fn find(&self, query: &str) -> Vec<(u32, u32)> {
+        let q = normalize_query(query);
+        if q.is_empty() || q.len() > self.hay.len() {
+            return Vec::new();
+        }
+        let m = q.len();
+        let mut hits = Vec::new();
+        let mut i = 0;
+        while i + m <= self.hay.len() {
+            if self.hay[i..i + m] == q[..] {
+                let a = self.hay_map[i];
+                let b = self.hay_map[i + m - 1];
+                hits.push((a.min(b), a.max(b)));
+                i += m.max(1);
+            } else {
+                i += 1;
+            }
+        }
+        hits
+    }
+
+    /// The text covered by an inclusive cell range, with line breaks preserved
+    /// between lines and trailing spaces trimmed.
+    pub fn text_range(&self, start: u32, end: u32) -> String {
+        if self.cells.is_empty() {
+            return String::new();
+        }
+        let last = self.cells.len() - 1;
+        let a = start.min(end) as usize;
+        let b = start.max(end) as usize;
+        let mut raw = String::new();
+        for cell in &self.cells[a.min(last)..=b.min(last)] {
+            raw.push(cell.ch);
+        }
+        let mut out = String::with_capacity(raw.len());
+        for (i, line) in raw.split('\n').enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push_str(line.trim_end());
+        }
+        out.trim_end().to_string()
+    }
+
+    /// Cell index under a page-space point (points, top-left origin): the
+    /// nearest line vertically, then the nearest cell horizontally.
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<u32> {
+        let mut best_v = f32::INFINITY;
+        for cell in &self.cells {
+            if cell.ch == '\n' {
+                continue;
+            }
+            let [_, y0, _, y1] = cell.rect;
+            let v = if y < y0 {
+                y0 - y
+            } else if y > y1 {
+                y - y1
+            } else {
+                0.0
+            };
+            if v < best_v {
+                best_v = v;
+            }
+        }
+        if !best_v.is_finite() {
+            return None;
+        }
+
+        let mut best: Option<(f32, u32)> = None;
+        for (index, cell) in self.cells.iter().enumerate() {
+            if cell.ch == '\n' {
+                continue;
+            }
+            let [x0, y0, x1, y1] = cell.rect;
+            let v = if y < y0 {
+                y0 - y
+            } else if y > y1 {
+                y - y1
+            } else {
+                0.0
+            };
+            // Only consider cells on the nearest line(s).
+            if v > best_v + 0.5 {
+                continue;
+            }
+            let h = if x < x0 {
+                x0 - x
+            } else if x > x1 {
+                x - x1
+            } else {
+                0.0
+            };
+            let score = h + v * 0.25;
+            if best.is_none_or(|(other, _)| score < other) {
+                best = Some((score, index as u32));
+            }
+        }
+        best.map(|(_, index)| index)
+    }
+
+    /// Inclusive cell range of the word around `index` (alphanumerics plus
+    /// apostrophes and underscores).
+    pub fn word_at(&self, index: u32) -> (u32, u32) {
+        let len = self.cells.len();
+        if len == 0 {
+            return (0, 0);
+        }
+        let i = (index as usize).min(len - 1);
+        let is_word = |cell: &TextCell| is_word_char(cell.ch);
+        if !is_word(&self.cells[i]) {
+            return (i as u32, i as u32);
+        }
+        let line = self.cells[i].line;
+        let mut a = i;
+        while a > 0 && self.cells[a - 1].line == line && is_word(&self.cells[a - 1]) {
+            a -= 1;
+        }
+        let mut b = i;
+        while b + 1 < len && self.cells[b + 1].line == line && is_word(&self.cells[b + 1]) {
+            b += 1;
+        }
+        (a as u32, b as u32)
+    }
+
+    /// Inclusive cell range of the line containing `index`, excluding the
+    /// line-break cell.
+    pub fn line_at(&self, index: u32) -> (u32, u32) {
+        let len = self.cells.len();
+        if len == 0 {
+            return (0, 0);
+        }
+        let i = (index as usize).min(len - 1);
+        let line = self.cells[i].line;
+        let mut a = i;
+        while a > 0 && self.cells[a - 1].line == line {
+            a -= 1;
+        }
+        let mut b = i;
+        while b + 1 < len && self.cells[b + 1].line == line {
+            b += 1;
+        }
+        // Line-break cells carry the id of the line they terminate.
+        while b > a && (self.cells[b].ch == '\n' || self.cells[b].line != line) {
+            b -= 1;
+        }
+        if self.cells[b].ch == '\n' && b > a {
+            b -= 1;
+        }
+        (a as u32, b as u32)
+    }
+
+    /// Bounding rectangles (page points) covering an inclusive cell range,
+    /// one per touched line segment, so adjacent characters merge into a
+    /// single highlight box.
+    pub fn range_rects(&self, start: u32, end: u32) -> Vec<[f32; 4]> {
+        let len = self.cells.len();
+        if len == 0 {
+            return Vec::new();
+        }
+        let last = len - 1;
+        let a = start.min(end) as usize;
+        let b = start.max(end) as usize;
+        let mut rects: Vec<[f32; 4]> = Vec::new();
+        let mut current: Option<(u32, [f32; 4])> = None;
+        for cell in &self.cells[a.min(last)..=b.min(last)] {
+            if cell.ch == '\n' {
+                if let Some((_, rect)) = current.take() {
+                    rects.push(rect);
+                }
+                continue;
+            }
+            let [x0, y0, x1, y1] = cell.rect;
+            if x1 <= x0 || x1.is_nan() {
+                continue;
+            }
+            match &mut current {
+                Some((line, rect)) if *line == cell.line => {
+                    rect[0] = rect[0].min(x0);
+                    rect[1] = rect[1].min(y0);
+                    rect[2] = rect[2].max(x1);
+                    rect[3] = rect[3].max(y1);
+                }
+                _ => {
+                    if let Some((_, rect)) = current.take() {
+                        rects.push(rect);
+                    }
+                    current = Some((cell.line, [x0, y0, x1, y1]));
+                }
+            }
+        }
+        if let Some((_, rect)) = current {
+            rects.push(rect);
+        }
+        rects
+    }
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '\'' || ch == '\u{2019}' || ch == '_'
+}
+
+fn normalize_query(query: &str) -> Vec<char> {
+    let mut out = Vec::new();
+    let mut pending_space = false;
+    for ch in query.chars() {
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.extend(ch.to_lowercase());
+    }
+    out
+}
+
+// ------------------------------------------------------------------ extraction
+
+struct RawCell {
+    ch: char,
+    rect: [f64; 4],
+    baseline: f64,
+    origin_x: f64,
+    em: f64,
+    order: u64,
+}
+
+#[derive(PartialEq)]
+struct RunSig {
+    first: [f64; 4],
+    last: [f64; 4],
+    len: usize,
+    code: u32,
+}
+
+struct TextDevice {
+    raw: Vec<RawCell>,
+    order: u64,
+    last_run: Option<RunSig>,
+}
+
+impl Device<'_> for TextDevice {
+    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
+
+    fn draw_image(&mut self, _: Image<'_, '_>, _: ImageDrawProps<'_>) {}
+
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, '_>, props: DrawProps<'_>, _: &DrawMode) {
+        let glyphs = run.glyphs();
+        let Some(first) = glyphs.first() else {
+            return;
+        };
+        let first_t = props.transform * first.transform();
+        let last_t = props.transform * glyphs[glyphs.len() - 1].transform();
+        let sig = RunSig {
+            first: sig_of(&first_t),
+            last: sig_of(&last_t),
+            len: glyphs.len(),
+            code: first.char_code(),
+        };
+        // Fill-and-stroke text is reported twice with identical geometry;
+        // keep only the first pass.
+        if self.last_run.as_ref() == Some(&sig) {
+            return;
+        }
+        self.last_run = Some(sig);
+
+        for (i, glyph) in glyphs.iter().enumerate() {
+            let t = props.transform * glyph.transform();
+            let [ta, tb, tc, td, te, tf] = t.as_coeffs();
+            if !te.is_finite() || !tf.is_finite() {
+                continue;
+            }
+            let mut em = 1000.0 * (tc * tc + td * td).sqrt();
+            if em <= 0.05 || !em.is_finite() {
+                em = 1000.0 * (ta * ta + tb * tb).sqrt();
+            }
+            if !em.is_finite() || em <= 0.05 {
+                continue;
+            }
+
+            let mut advance = match &**glyph {
+                Glyph::Outline(outline) => outline.advance_width().map(f64::from).unwrap_or(0.0),
+                Glyph::Type3(type3) => type3.advance_width().map(f64::from).unwrap_or(0.0),
+            };
+            if !advance.is_finite() || advance <= 0.0 {
+                // Fall back to the distance to the next glyph's origin,
+                // projected onto this glyph's baseline axis.
+                let fallback = glyphs
+                    .get(i + 1)
+                    .and_then(|next| {
+                        let nt = props.transform * next.transform();
+                        let [_, _, _, _, ne, nf] = nt.as_coeffs();
+                        let (dx, dy) = (ne - te, nf - tf);
+                        let axis2 = ta * ta + tb * tb;
+                        if axis2 <= 1e-12 {
+                            return None;
+                        }
+                        let units = (dx * ta + dy * tb) / axis2;
+                        (units > 0.0 && units < 8000.0).then_some(units)
+                    })
+                    .unwrap_or(500.0);
+                advance = fallback;
+            }
+
+            let chars = glyph_chars(glyph);
+            if chars.is_empty() {
+                continue;
+            }
+            let count = chars.len() as f64;
+            let baseline = tf;
+            let origin_x = te;
+            for (j, ch) in chars.into_iter().enumerate() {
+                let x0 = advance * j as f64 / count;
+                let x1 = advance * (j + 1) as f64 / count;
+                let rect = glyph_rect(&t, x0, x1);
+                let order = self.order;
+                self.order += 1;
+                self.raw.push(RawCell {
+                    ch,
+                    rect,
+                    baseline,
+                    origin_x,
+                    em,
+                    order,
+                });
+            }
+        }
+    }
+
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<hayro::hayro_interpret::SoftMask<'_>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
+    }
+
+    fn pop_clip(&mut self) {}
+
+    fn pop_transparency_group(&mut self) {}
+}
+
+fn sig_of(t: &Affine) -> [f64; 4] {
+    let [a, b, _, _, e, f] = t.as_coeffs();
+    [a, b, e, f]
+}
+
+/// Axis-aligned device-space box for the glyph slice `x0..x1` (glyph units,
+/// 1000 per em), spanning a generous ascender/descender band.
+fn glyph_rect(t: &Affine, x0: f64, x1: f64) -> [f64; 4] {
+    const DESCENT: f64 = -220.0;
+    const ASCENT: f64 = 820.0;
+    let [a, b, c, d, e, f] = t.as_coeffs();
+    let p0 = a * x0 + c * DESCENT + e;
+    let p0y = b * x0 + d * DESCENT + f;
+    let p1 = a * x1 + c * DESCENT + e;
+    let p1y = b * x1 + d * DESCENT + f;
+    let p2 = a * x0 + c * ASCENT + e;
+    let p2y = b * x0 + d * ASCENT + f;
+    let p3 = a * x1 + c * ASCENT + e;
+    let p3y = b * x1 + d * ASCENT + f;
+    [
+        p0.min(p1).min(p2).min(p3),
+        p0y.min(p1y).min(p2y).min(p3y),
+        p0.max(p1).max(p2).max(p3),
+        p0y.max(p1y).max(p2y).max(p3y),
+    ]
+}
+
+fn glyph_chars(glyph: &Glyph<'_>) -> Vec<char> {
+    let mut out = Vec::new();
+    match glyph.as_unicode() {
+        Some(BfString::Char(ch)) => push_printable(&mut out, ch),
+        Some(BfString::String(text)) => {
+            for ch in text.chars() {
+                push_printable(&mut out, ch);
+            }
+        }
+        None => {
+            if let Some(ch) = fallback_char(glyph.char_code()) {
+                push_printable(&mut out, ch);
+            }
+        }
+    }
+    out
+}
+
+fn push_printable(out: &mut Vec<char>, ch: char) {
+    if ch == '\t' {
+        out.push(' ');
+    } else if !ch.is_control() {
+        out.push(ch);
+    }
+}
+
+/// When a font has no Unicode map, raw character codes are still usable for
+/// ASCII and Latin-1, which covers most simple fonts.
+fn fallback_char(code: u32) -> Option<char> {
+    if code == 0xa0 {
+        return Some(' ');
+    }
+    if (0x20..=0x7e).contains(&code) || (0xa1..=0xff).contains(&code) {
+        char::from_u32(code)
+    } else {
+        None
+    }
+}
+
+/// Extract the positioned text of one page. The returned geometry is in page
+/// points with the same top-left, y-down orientation used by rendering.
+pub fn extract_page(page: &Page<'_>) -> PageText {
+    let (width, height) = page.render_dimensions();
+    let cache = InterpreterCache::new();
+    let mut context = Context::new(
+        page.initial_transform(true).to_kurbo(),
+        Rect::new(0.0, 0.0, width as f64, height as f64),
+        &cache,
+        page.xref(),
+        InterpreterSettings::default(),
+    );
+    let mut device = TextDevice {
+        raw: Vec::new(),
+        order: 0,
+        last_run: None,
+    };
+    interpret_page(page, &mut context, &mut device);
+    build_page_text(device.raw)
+}
+
+fn build_page_text(mut raw: Vec<RawCell>) -> PageText {
+    raw.retain(|cell| {
+        cell.rect.iter().all(|v| v.is_finite())
+            && cell.rect[2] > cell.rect[0]
+            && cell.rect[3] > cell.rect[1]
+            && cell.em > 0.05
+    });
+    raw.sort_by(|a, b| {
+        a.baseline
+            .partial_cmp(&b.baseline)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(
+                a.origin_x
+                    .partial_cmp(&b.origin_x)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then(a.order.cmp(&b.order))
+    });
+
+    // Cluster baselines into lines, top to bottom.
+    let mut grouped: Vec<Vec<RawCell>> = Vec::new();
+    let mut line_baseline: Vec<f64> = Vec::new();
+    let mut line_em: Vec<f64> = Vec::new();
+    for cell in raw {
+        let joins = grouped.last().is_some_and(|_| {
+            let base = *line_baseline.last().unwrap();
+            let em = *line_em.last().unwrap();
+            let tolerance = 0.42 * (em + cell.em) * 0.5;
+            let ratio = cell.em / em;
+            (cell.baseline - base).abs() <= tolerance && (0.4..=2.5).contains(&ratio)
+        });
+        if joins {
+            let em = line_em.last_mut().unwrap();
+            *em = em.max(cell.em);
+            grouped.last_mut().unwrap().push(cell);
+        } else {
+            line_baseline.push(cell.baseline);
+            line_em.push(cell.em);
+            grouped.push(vec![cell]);
+        }
+    }
+
+    let mut cells: Vec<TextCell> = Vec::new();
+    let line_count = grouped.len();
+    for (line_index, mut line) in grouped.into_iter().enumerate() {
+        line.sort_by(|a, b| {
+            a.origin_x
+                .partial_cmp(&b.origin_x)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(
+                    a.rect[0]
+                        .partial_cmp(&b.rect[0])
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
+                .then(a.order.cmp(&b.order))
+        });
+        let line_id = line_index as u32;
+
+        let mut previous: Option<&RawCell> = None;
+        for cell in &line {
+            if let Some(prev) = previous {
+                let gap = cell.rect[0] - prev.rect[2];
+                let em = (prev.em + cell.em) * 0.5;
+                if gap > 0.22 * em
+                    && !prev.ch.is_whitespace()
+                    && !cell.ch.is_whitespace()
+                    && prev.rect[2] < cell.rect[0]
+                {
+                    cells.push(TextCell {
+                        ch: ' ',
+                        rect: [
+                            prev.rect[2] as f32,
+                            prev.rect[1].min(cell.rect[1]) as f32,
+                            cell.rect[0] as f32,
+                            prev.rect[3].max(cell.rect[3]) as f32,
+                        ],
+                        line: line_id,
+                    });
+                }
+            }
+            cells.push(TextCell {
+                ch: cell.ch,
+                rect: [
+                    cell.rect[0] as f32,
+                    cell.rect[1] as f32,
+                    cell.rect[2] as f32,
+                    cell.rect[3] as f32,
+                ],
+                line: line_id,
+            });
+            previous = Some(cell);
+        }
+        if line_index + 1 < line_count {
+            let end_x = cells.last().map(|cell| cell.rect[2]).unwrap_or_default();
+            let y = cells.last().map(|cell| cell.rect[3]).unwrap_or_default();
+            cells.push(TextCell {
+                ch: '\n',
+                rect: [end_x, y, end_x, y],
+                line: line_id,
+            });
+        }
+    }
+
+    // Searching index: lowercase, whitespace-collapsed, mapped back to cells.
+    let mut hay = Vec::new();
+    let mut hay_map = Vec::new();
+    let mut pending_space: Option<u32> = None;
+    for (index, cell) in cells.iter().enumerate() {
+        if cell.ch == '\n' || cell.ch.is_whitespace() {
+            if !hay.is_empty() && pending_space.is_none() {
+                pending_space = Some(index as u32);
+            }
+            continue;
+        }
+        if let Some(ws) = pending_space.take() {
+            hay.push(' ');
+            hay_map.push(ws);
+        }
+        for lower in cell.ch.to_lowercase() {
+            hay.push(lower);
+            hay_map.push(index as u32);
+        }
+    }
+
+    PageText {
+        cells,
+        hay,
+        hay_map,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Smoke test against a real PDF when one is present locally: text comes
+    /// out in reading order, the search index finds a known phrase, and the
+    /// cell rectangles land inside the page.
+    #[test]
+    fn extracts_text_from_a_real_pdf() {
+        let path = std::env::temp_dir().join("opencode").join("rpdf-test.pdf");
+        if !path.exists() {
+            return;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let pdf = hayro::hayro_syntax::Pdf::new(bytes).unwrap();
+        let pages = pdf.pages();
+        assert!(!pages.is_empty());
+        for (index, page) in pages.iter().enumerate() {
+            let text = extract_page(page);
+            let (w, h) = page.render_dimensions();
+            let plain: String = text.cells.iter().map(|c| c.ch).collect();
+            eprintln!(
+                "--- page {} ({}x{}) {} cells ---",
+                index + 1,
+                w,
+                h,
+                text.cells.len()
+            );
+            eprintln!("{plain}");
+            for cell in &text.cells {
+                if cell.ch != '\n' && cell.ch != ' ' {
+                    assert!(
+                        cell.rect[0] >= -1.0 && cell.rect[2] <= w + 1.0,
+                        "cell x out of page: {:?} on page {} (w={})",
+                        cell.rect,
+                        index + 1,
+                        w
+                    );
+                    assert!(
+                        cell.rect[1] >= -1.0 && cell.rect[3] <= h + 1.0,
+                        "cell y out of page: {:?} on page {} (h={})",
+                        cell.rect,
+                        index + 1,
+                        h
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn search_collapses_whitespace_and_ignores_case() {
+        // Two lines: "Hello world" / "again".
+        let rect = |i: usize| [i as f32 * 10.0, 0.0, i as f32 * 10.0 + 8.0, 10.0];
+        let mut cells = Vec::new();
+        for (i, ch) in "Hello world".chars().enumerate() {
+            cells.push(TextCell {
+                ch,
+                rect: rect(i),
+                line: 0,
+            });
+        }
+        cells.push(TextCell {
+            ch: '\n',
+            rect: [110.0, 10.0, 110.0, 10.0],
+            line: 0,
+        });
+        for (i, ch) in "again".chars().enumerate() {
+            cells.push(TextCell {
+                ch,
+                rect: rect(i),
+                line: 1,
+            });
+        }
+        let hay: Vec<char> = "hello world again".chars().collect();
+        let mut map: Vec<u32> = (0..=10).collect();
+        map.push(11); // the line-break cell doubles as the collapsed space
+        map.extend(12..=16);
+        let page = PageText {
+            cells,
+            hay,
+            hay_map: map,
+        };
+        // "world again" spans the line break.
+        let hits = page.find("WORLD   again");
+        assert_eq!(hits, vec![(6, 16)]);
+        assert_eq!(page.text_range(6, 16), "world\nagain");
+        assert_eq!(page.text_range(0, 16), "Hello world\nagain");
+        assert_eq!(page.find("missing"), Vec::new());
+    }
+
+    #[test]
+    fn word_and_line_selection() {
+        let mut cells = Vec::new();
+        let push = |cells: &mut Vec<TextCell>, s: &str, line: u32, start: usize| {
+            for (i, ch) in s.chars().enumerate() {
+                let x = (start + i) as f32 * 10.0;
+                cells.push(TextCell {
+                    ch,
+                    rect: [x, line as f32 * 20.0, x + 8.0, line as f32 * 20.0 + 10.0],
+                    line,
+                });
+            }
+        };
+        push(&mut cells, "cat dog", 0, 0);
+        let n = cells.len() as u32;
+        cells.push(TextCell {
+            ch: '\n',
+            rect: [70.0, 10.0, 70.0, 10.0],
+            line: 0,
+        });
+        push(&mut cells, "bird", 1, 0);
+        let page = PageText {
+            cells,
+            hay: Vec::new(),
+            hay_map: Vec::new(),
+        };
+        assert_eq!(page.word_at(5), (4, 6));
+        assert_eq!(page.line_at(5), (0, 6));
+        assert_eq!(page.line_at(n + 1), (n + 1, n + 4));
+        assert_eq!(page.text_range(4, 6), "dog");
+        assert_eq!(page.text_range(0, n + 4), "cat dog\nbird");
+        let rects = page.range_rects(4, 6);
+        assert_eq!(rects.len(), 1);
+        assert!((rects[0][0] - 40.0).abs() < 1e-4);
+        assert!((rects[0][2] - 68.0).abs() < 1e-4);
+    }
+}

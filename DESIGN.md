@@ -142,9 +142,9 @@ to full strength when it is out.
 
 Two refinements the build needed:
 
-- While the rail has **keyboard focus** the chrome stays up — the rail is in use,
-  not being read past. Scrolling the document (wheel over the page) returns
-  focus to the reader, and auto-hide resumes.
+- While the rail or the search bar has **keyboard focus** the chrome stays up —
+  they are in use, not being read past. Scrolling the document (wheel over the
+  page) returns focus to the reader, and auto-hide resumes.
 - Opening or closing the rail (`Ctrl+B`, rail button) clears the scroll and
   leave timers, so the chrome does not vanish under the action that opened it.
 
@@ -179,12 +179,31 @@ the header). Behaviour:
 - Matching is case-insensitive by default, whole-word toggle deferred.
 - Requires text extraction from hayro (see risks).
 
+As built: a small `Device` in `text.rs` collects `hayro_interpret` glyph runs
+into per-character cells (page points, top-left origin), collapses gaps into
+synthetic spaces and orders cells into lines. One background extraction runs at
+a time per tab: visible pages first, then the rest of the document while a
+query is active; arriving pages fold into the open search incrementally, so a
+long book starts showing hits immediately instead of rescanning on every page.
+The query's whitespace matches any whitespace run, including line breaks, so a
+phrase can wrap across lines. Hits on visible pages are painted over the page
+card, current hit `border-2` `accent`; the bar's field supports the usual editing
+keys (`←`/`→`, `Home`/`End`, `Backspace`/`Delete`, `Ctrl+A`, `Ctrl+C`/`Ctrl+V`).
+Search is per-tab and recomputed when switching documents.
+
 ## 9. Selection and copy
 
 Drag across text → selection painted with `accent_soft`; `Ctrl+C` copies the
 selected text with line breaks preserved, `Ctrl+A` selects the page, `Esc`
 clears. Double-click selects a word, triple-click a line. Selection is per page
 in v2 (no cross-page drag).
+
+As built: the selection is an inclusive pair of cell indices (anchor and
+focus) on one page, so dragging past the page edge clamps to the nearest line
+and character instead of jumping pages. Highlight boxes come from the same
+cell rectangles as search hits (`range_rects`, one box per touched line
+segment). Copying preserves line breaks and trims trailing spaces; clicking off
+text clears the selection. Each tab keeps its own selection.
 
 ## 10. Zoom
 
@@ -235,16 +254,17 @@ appears silently. Last document only — no recents list in v2, no tabs.
 | **A. Visual system** | glass tokens, Geist applied everywhere, header + pill restyled, accent, acrylic backdrop, motion constants | every screen looks finished at 1× and 125% DPI | built |
 | **B. Chrome + rail** | auto-hide behaviour, glass header, thumbnails rail, `Ctrl+B`, keyboard flow | scrolling hides chrome; rail scrubs a 862-page book smoothly | built |
 | **C. Zoom + state** | cursor-anchored zoom, fit-width/fit-page cycle, `state.json` | reopening restores page + zoom; wheel zoom holds the cursor anchored | built |
-| **D. Search + selection** | text extraction, search bar, hit cycling, selection, copy | `Ctrl+F` finds a phrase in the C book and copies a paragraph | next |
-| **E. Night reading** | dim+warm post-process, toggle, persistence | cover art stays recognisable in night mode | |
+| **D. Search + selection** | text extraction, search bar, hit cycling, selection, copy | `Ctrl+F` finds a phrase in the C book and copies a paragraph | built |
+| **E. Night reading** | dim+warm post-process, toggle, persistence | cover art stays recognisable in night mode | next |
 
 ## 14. Risks
 
-- **Text extraction (D).** `hayro` 0.10 is a rasterizer; search and selection
-  need glyph runs with positions. If hayro does not expose them, the fallback is
-  a second, text-only pass with `pdf-extract` (already a Rust crate), accepting
-  slightly different spacing. D is the riskiest stage and is scheduled last for
-  that reason.
+- **Text extraction (D).** Resolved: `hayro_interpret::Device::show_glyph_run`
+  exposes positioned glyphs, enough for cells, search and selection without a
+  second parser. Known limits: ligatures and multi-codepoint glyphs expand in
+  place, Type 3 fonts use a heuristic advance, and text without a Unicode
+  mapping (some scanned or subset PDFs) extracts nothing and is skipped
+  silently by search and selection.
 - **Acrylic backdrop.** Needs Windows 11 build 22621+; the build machine is
   26100. Must degrade cleanly on older builds.
 - **Thumbnail memory.** 862 pages × ~34 KB PNG at 0.18 scale is ~29 MB if all

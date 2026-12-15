@@ -33,6 +33,8 @@ pub struct Theme {
     pub accent: Rgba,
     /// Text drawn on `accent`.
     pub accent_ink: Rgba,
+    /// Translucent accent wash for search hits and text selection.
+    pub accent_soft: Rgba,
     /// Paper colour (matches the raster background).
     pub paper: Rgba,
     /// Opaque version of the canvas, for text drawn on `ink`.
@@ -60,6 +62,7 @@ impl Theme {
             muted: rgb(0x71717a),
             accent: rgb(0x4f46e5),
             accent_ink: rgb(0xffffff),
+            accent_soft: rgba(0x4f46e524),
             paper: rgb(0xffffff),
             skeleton: rgb(0xe9e9e7),
             danger: rgb(0xdc2626),
@@ -76,6 +79,7 @@ impl Theme {
             muted: rgb(0x8a8a93),
             accent: rgb(0x818cf8),
             accent_ink: rgb(0x0e0e10),
+            accent_soft: rgba(0x818cf838),
             paper: rgb(0xffffff),
             skeleton: rgb(0x1f1f23),
             danger: rgb(0xf87171),
