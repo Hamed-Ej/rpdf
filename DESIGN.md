@@ -226,6 +226,13 @@ luminance multiplied to ~55%, hue shifted slightly warm, images included. Chrome
 is unaffected. Implemented as a raster post-process in `document.rs`, so the
 cached PNG already carries the treatment (toggling invalidates the cache).
 
+As built: channel scales are 0.60 red, 0.55 green and 0.46 blue, turning white
+paper into warm `#998C75` (about 55% luminance) while leaving black text black
+and alpha untouched, so embedded cover art and photos stay recognisable. Page
+and thumbnail caches are keyed by the night flag rather than purged: toggling
+mid-render never races a stale result into the wrong theme, toggling back is
+instant, and old entries are evicted by the existing distance-based limits.
+
 ## 12. Persistence
 
 `%APPDATA%\rpdf\state.json`, written whenever the persisted state changes
@@ -255,7 +262,7 @@ appears silently. Last document only — no recents list in v2, no tabs.
 | **B. Chrome + rail** | auto-hide behaviour, glass header, thumbnails rail, `Ctrl+B`, keyboard flow | scrolling hides chrome; rail scrubs a 862-page book smoothly | built |
 | **C. Zoom + state** | cursor-anchored zoom, fit-width/fit-page cycle, `state.json` | reopening restores page + zoom; wheel zoom holds the cursor anchored | built |
 | **D. Search + selection** | text extraction, search bar, hit cycling, selection, copy | `Ctrl+F` finds a phrase in the C book and copies a paragraph | built |
-| **E. Night reading** | dim+warm post-process, toggle, persistence | cover art stays recognisable in night mode | next |
+| **E. Night reading** | dim+warm post-process, toggle, persistence | cover art stays recognisable in night mode | built |
 
 ## 14. Risks
 

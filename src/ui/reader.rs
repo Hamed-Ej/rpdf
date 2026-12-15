@@ -24,6 +24,7 @@ actions!(
         NextTab,
         PrevTab,
         ToggleRail,
+        ToggleNight,
         RailUp,
         RailDown,
         RailActivate,
@@ -195,13 +196,13 @@ struct Tab {
     /// Stable handle for background render tasks, which outlive tab indices.
     id: u64,
     doc: Arc<Document>,
-    /// Rasterized pages keyed by `(page index, scale bucket)`.
-    cache: HashMap<(usize, i32), Arc<Image>>,
-    in_flight: HashSet<(usize, i32)>,
-    /// Small thumbnails for the rail, keyed by page.
-    thumbs: HashMap<usize, Arc<Image>>,
+    /// Rasterized pages keyed by `(page index, scale bucket, night)`.
+    cache: HashMap<(usize, i32, bool), Arc<Image>>,
+    in_flight: HashSet<(usize, i32, bool)>,
+    /// Small thumbnails for the rail, keyed by `(page, night)`.
+    thumbs: HashMap<(usize, bool), Arc<Image>>,
     /// One thumbnail renders at a time so the rail never competes with pages.
-    thumb_in_flight: Option<usize>,
+    thumb_in_flight: Option<(usize, bool)>,
     /// Pages whose thumbnail failed, so they are not retried every frame.
     thumb_failed: HashSet<usize>,
     /// Extracted text per page, requested lazily for visible pages and, while
@@ -403,8 +404,8 @@ pub struct ReaderView {
     scroll_tau: f32,
     /// When the last scroll frame was drawn, for frame-rate independent easing.
     last_tick: Option<Instant>,
-    /// Reading switches saved in `state.json`. Night mode is wired up in
-    /// stage E; carrying it now keeps the field round-tripping through saves.
+    /// Night reading switch: dims and warms rasterized pages. Saved in
+    /// `state.json`; chrome is not tinted.
     night: bool,
     /// Last snapshot written to `state.json`, so unchanged state costs no I/O.
     last_saved: Option<SavedState>,
@@ -439,6 +440,7 @@ impl ReaderView {
             KeyBinding::new("ctrl--", ZoomOut, Some("Rpdf")),
             KeyBinding::new("ctrl-0", ResetZoom, Some("Rpdf")),
             KeyBinding::new("ctrl-b", ToggleRail, Some("Rpdf")),
+            KeyBinding::new("ctrl-shift-d", ToggleNight, Some("Rpdf")),
             KeyBinding::new("ctrl-f", SearchOpen, Some("Rpdf")),
             KeyBinding::new("ctrl-c", CopySelection, Some("Rpdf")),
             KeyBinding::new("ctrl-a", SelectAll, Some("Rpdf")),
@@ -1295,11 +1297,12 @@ impl ReaderView {
     // ---------------------------------------------------------------- render
 
     fn request_page(&mut self, index: usize, scale: f32, cx: &mut Context<Self>) {
+        let night = self.night;
         let active = self.active;
         let Some(tab) = self.tabs.get_mut(active) else {
             return;
         };
-        let key = (index, scale_bucket(scale));
+        let key = (index, scale_bucket(scale), night);
         if tab.cache.contains_key(&key) || tab.in_flight.contains(&key) {
             return;
         }
@@ -1309,7 +1312,7 @@ impl ReaderView {
         let doc = tab.doc.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { doc.render_page(index, scale) });
+            .spawn(async move { doc.render_page(index, scale, night) });
 
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -1497,6 +1500,7 @@ impl ReaderView {
     /// Queue the nearest missing thumbnail in the visible slice. One renders at
     /// a time, so the rail never competes with the page for CPU.
     fn request_thumbs(&mut self, first: usize, last: usize, dpr: f32, cx: &mut Context<Self>) {
+        let night = self.night;
         let active = self.active;
         let Some(tab) = self.tabs.get(active) else {
             return;
@@ -1507,7 +1511,7 @@ impl ReaderView {
         let current = tab.page;
         let mut best: Option<(usize, usize)> = None;
         for index in first..=last {
-            if tab.thumbs.contains_key(&index) || tab.thumb_failed.contains(&index) {
+            if tab.thumbs.contains_key(&(index, night)) || tab.thumb_failed.contains(&index) {
                 continue;
             }
             let distance = index.abs_diff(current);
@@ -1516,17 +1520,18 @@ impl ReaderView {
             }
         }
         if let Some((index, _)) = best {
-            self.request_thumb(index, dpr, cx);
+            self.request_thumb(index, dpr, night, cx);
         }
     }
 
-    fn request_thumb(&mut self, index: usize, dpr: f32, cx: &mut Context<Self>) {
+    fn request_thumb(&mut self, index: usize, dpr: f32, night: bool, cx: &mut Context<Self>) {
         let active = self.active;
         let Some(tab) = self.tabs.get_mut(active) else {
             return;
         };
+        let key = (index, night);
         if tab.thumb_in_flight.is_some()
-            || tab.thumbs.contains_key(&index)
+            || tab.thumbs.contains_key(&key)
             || tab.thumb_failed.contains(&index)
         {
             return;
@@ -1538,12 +1543,12 @@ impl ReaderView {
         } else {
             0.2
         };
-        tab.thumb_in_flight = Some(index);
+        tab.thumb_in_flight = Some(key);
         let tab_id = tab.id;
         let doc = tab.doc.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { doc.render_page(index, scale) });
+            .spawn(async move { doc.render_page(index, scale, night) });
 
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -1552,13 +1557,13 @@ impl ReaderView {
                     return;
                 };
                 let tab = &mut this.tabs[position];
-                tab.thumb_in_flight = None;
+                if tab.thumb_in_flight == Some(key) {
+                    tab.thumb_in_flight = None;
+                }
                 match result {
                     Ok(page) => {
-                        tab.thumbs.insert(
-                            index,
-                            Arc::new(Image::from_bytes(ImageFormat::Png, page.png)),
-                        );
+                        tab.thumbs
+                            .insert(key, Arc::new(Image::from_bytes(ImageFormat::Png, page.png)));
                         prune_thumbs(tab);
                     }
                     // A page that fails once is unlikely to succeed on retry.
@@ -1670,6 +1675,7 @@ impl ReaderView {
                     .pr(px(4.0))
                     .children(has_doc.then(|| self.zoom_controls(theme, window, cx)))
                     .children(has_doc.then(|| self.rail_toggle(theme, cx)))
+                    .children(has_doc.then(|| self.night_toggle(theme, cx)))
                     .child(control_button(
                         "open",
                         "Open",
@@ -1755,6 +1761,31 @@ impl ReaderView {
                     .child(bar(12.0))
                     .child(bar(12.0))
                     .child(bar(8.0)),
+            )
+    }
+
+    /// The night reading toggle: a crescent moon, indigo while night mode is on.
+    fn night_toggle(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = self.night;
+        div()
+            .id("toggle-night")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(28.0))
+            .flex_none()
+            .rounded_full()
+            .when(on, |this| this.bg(theme.hover))
+            .cursor_pointer()
+            .hover(move |style| style.bg(theme.hover))
+            .on_click(
+                cx.listener(|this, _, window, cx| this.toggle_night(&ToggleNight, window, cx)),
+            )
+            .child(
+                div()
+                    .text_size(px(15.0))
+                    .text_color(if on { theme.accent } else { theme.muted })
+                    .child("☾"),
             )
     }
 
@@ -1930,15 +1961,20 @@ impl ReaderView {
 
             let body: AnyElement = {
                 let bucket = scale_bucket(scale);
+                let night = self.night;
                 let cache = &self.tabs[active].cache;
-                let cached = cache.get(&(index, bucket)).or_else(|| {
+                let cached = cache.get(&(index, bucket, night)).or_else(|| {
                     // Keep the previous raster on screen while the new scale
                     // renders. A slightly stretched page beats the blank flash
-                    // that a skeleton on every zoom step produces.
+                    // that a skeleton on every zoom step produces. Never fall
+                    // back across night modes, so toggling does not flash the
+                    // other treatment.
                     cache
                         .iter()
-                        .filter(|((page, _), _)| *page == index)
-                        .min_by_key(|((_, other), _)| (*other).abs_diff(bucket))
+                        .filter(|((page, _, other_night), _)| {
+                            *page == index && *other_night == night
+                        })
+                        .min_by_key(|((_, other, _), _)| (*other).abs_diff(bucket))
                         .map(|(_, image)| image)
                 });
                 match cached {
@@ -2125,7 +2161,7 @@ impl ReaderView {
         for index in first..=last {
             let item_h = layout.heights[index];
             let thumb_h = (item_h - THUMB_LABEL_GAP - THUMB_LABEL_H).max(1.0);
-            let image = self.tabs[active].thumbs.get(&index).cloned();
+            let image = self.tabs[active].thumbs.get(&(index, self.night)).cloned();
             let is_current = index == current;
             let is_selected = selection == Some(index);
 
@@ -3011,6 +3047,18 @@ impl ReaderView {
         }
     }
 
+    fn toggle_night(&mut self, _: &ToggleNight, _: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        self.night = !self.night;
+        // Caches are keyed by the night flag, so the current pages and
+        // thumbnails re-render with the new treatment on the next frame and
+        // toggling back is instant.
+        self.persist_state();
+        cx.notify();
+    }
+
     // ------------------------------------------------------------------ rail
 
     fn toggle_rail(&mut self, _: &ToggleRail, window: &mut Window, cx: &mut Context<Self>) {
@@ -3111,6 +3159,7 @@ impl Render for ReaderView {
             .on_action(cx.listener(Self::next_tab_action))
             .on_action(cx.listener(Self::prev_tab_action))
             .on_action(cx.listener(Self::toggle_rail))
+            .on_action(cx.listener(Self::toggle_night))
             .on_action(cx.listener(Self::rail_up))
             .on_action(cx.listener(Self::rail_down))
             .on_action(cx.listener(Self::rail_activate))
@@ -3280,7 +3329,7 @@ fn prune_cache(tab: &mut Tab) {
     }
     let current = tab.page;
     let mut keys: Vec<_> = tab.cache.keys().copied().collect();
-    keys.sort_by_key(|(index, _)| index.abs_diff(current));
+    keys.sort_by_key(|(index, _, _)| index.abs_diff(current));
     for key in keys.into_iter().skip(CACHE_LIMIT) {
         tab.cache.remove(&key);
     }
@@ -3294,9 +3343,9 @@ fn prune_thumbs(tab: &mut Tab) {
     }
     let current = tab.page;
     let mut keys: Vec<_> = tab.thumbs.keys().copied().collect();
-    keys.sort_by_key(|index| index.abs_diff(current));
-    for index in keys.into_iter().skip(THUMB_LIMIT) {
-        tab.thumbs.remove(&index);
+    keys.sort_by_key(|(index, _)| index.abs_diff(current));
+    for key in keys.into_iter().skip(THUMB_LIMIT) {
+        tab.thumbs.remove(&key);
     }
 }
 

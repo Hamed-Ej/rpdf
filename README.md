@@ -8,7 +8,7 @@ No WebView, no bundled Chromium, no system PDF libraries — just a native GPU-r
 
 ## Status
 
-Early scaffold: opens a PDF, renders pages continuously with lazy background rasterization, fit-width zoom, keyboard navigation, a frameless window whose header is the title bar, and light/dark palettes that follow the OS.
+A native PDF reader: opens PDFs in tabs, renders pages continuously with lazy background rasterization, fit-width zoom, keyboard navigation, a frameless window whose header is the title bar, and light/dark palettes that follow the OS.
 
 Stage B adds the reading chrome: the glass header and thumbnail rail fade away
 while you read and return on intent, and the rail renders page thumbnails
@@ -23,6 +23,10 @@ the canvas, hits are tinted and the current one outlined, drag or click to
 select text on a page, and `Ctrl+C` copies it with line breaks preserved. Text
 is extracted lazily in the background from hayro glyph runs, so a long book
 starts reporting hits while later pages are still being indexed.
+
+Stage E adds night reading: the header moon or `Ctrl+Shift+D` dims and warms
+rendered pages and thumbnails (channel scales 0.60 / 0.55 / 0.46) while leaving
+the chrome untouched; the choice is saved with the last document.
 
 The v2 direction — soft glass chrome, bundled Geist, thumbnails rail, search,
 selection, night reading — is specified in [DESIGN.md](DESIGN.md); the longer
@@ -65,6 +69,7 @@ its own tab; `cargo run -- a.pdf b.pdf` opens both at launch.
 | Scrollbar drag | Scrub the document directly |
 | Scrollbar track click | Jump to that position, animated |
 | `Ctrl+B` | Open / close the thumbnails rail (and focus it) |
+| `Ctrl+Shift+D` | Toggle night reading (or click the moon in the header) |
 | `↑` / `↓` in the rail | Move the thumbnail selection |
 | `Enter` in the rail | Jump to the selected page |
 | `Esc` in the rail | Return focus to the page |
@@ -93,7 +98,7 @@ src/
 ├── platform.rs    Windows window polish (no system outline)
 ├── state.rs       last-document persistence (%APPDATA%\rpdf\state.json)
 ├── theme.rs       light/dark palette
-├── document.rs    PDF open + background page rendering
+├── document.rs    PDF open, background page rendering, night tint
 ├── text.rs        glyph-run text extraction, search index, selection model
 └── ui/reader.rs   reader view, layout, actions
 
