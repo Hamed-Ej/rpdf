@@ -1,7 +1,10 @@
-//! Inline SVG icon set. Icons are embedded as raw bytes and painted through
-//! GPUI's `svg().data(..)` path, tinted by the element's text colour, so no
-//! asset source needs to be registered with the application. Paths are drawn
-//! for a 24×24 viewBox with a 1.8-weight stroke at the normal icon size.
+//! Inline SVG icon set. Icons are embedded as raw bytes and exposed through
+//! the app's `AssetSource`, then painted as `svg().path(..)` elements tinted
+//! by the element's text colour. Paint-time asset data is cached by path, so
+//! no bytes are hashed or copied per frame. Paths are drawn for a 24×24
+//! viewBox with a 1.8-weight stroke at the normal icon size.
+
+use std::borrow::Cow;
 
 use gpui::*;
 
@@ -65,40 +68,91 @@ pub enum Icon {
     FolderOpen,
 }
 
+const ICONS: [(&str, &[u8]); 24] = [
+    ("icons/book.svg", BOOK),
+    ("icons/grid.svg", GRID),
+    ("icons/list.svg", LIST),
+    ("icons/file-text.svg", FILE_TEXT),
+    ("icons/page.svg", PAGE),
+    ("icons/zoom.svg", ZOOM),
+    ("icons/search.svg", SEARCH),
+    ("icons/bookmark.svg", BOOKMARK),
+    ("icons/chevron-left.svg", CHEVRON_LEFT),
+    ("icons/chevron-right.svg", CHEVRON_RIGHT),
+    ("icons/chevron-first.svg", CHEVRON_FIRST),
+    ("icons/chevron-last.svg", CHEVRON_LAST),
+    ("icons/chevron-down.svg", CHEVRON_DOWN),
+    ("icons/minus.svg", MINUS),
+    ("icons/plus.svg", PLUS),
+    ("icons/fit-width.svg", FIT_WIDTH),
+    ("icons/fit-page.svg", FIT_PAGE),
+    ("icons/focus.svg", FOCUS),
+    ("icons/fullscreen.svg", FULLSCREEN),
+    ("icons/more.svg", MORE),
+    ("icons/x.svg", X),
+    ("icons/minus-window.svg", MINUS_WINDOW),
+    ("icons/square.svg", SQUARE),
+    ("icons/folder-open.svg", FOLDER_OPEN),
+];
+
+/// Bundled asset source for the chrome icons.
+pub(crate) struct RpdfAssets;
+
+impl AssetSource for RpdfAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        Ok(ICONS
+            .iter()
+            .find(|(name, _)| *name == path)
+            .map(|(_, bytes)| Cow::Borrowed(*bytes)))
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        if path == "icons" || path == "icons/" {
+            return Ok(ICONS
+                .iter()
+                .filter_map(|(name, _)| name.strip_prefix("icons/").map(SharedString::from))
+                .collect());
+        }
+        Ok(Vec::new())
+    }
+}
+
 impl Icon {
-    fn data(self) -> &'static [u8] {
+    fn path(self) -> SharedString {
+        // Static names avoid per-frame heap allocation even for names longer
+        // than the inline `SmolStr` capacity.
         match self {
-            Self::Book => BOOK,
-            Self::Grid => GRID,
-            Self::List => LIST,
-            Self::FileText => FILE_TEXT,
-            Self::Page => PAGE,
-            Self::Zoom => ZOOM,
-            Self::Search => SEARCH,
-            Self::Bookmark => BOOKMARK,
-            Self::ChevronLeft => CHEVRON_LEFT,
-            Self::ChevronRight => CHEVRON_RIGHT,
-            Self::ChevronFirst => CHEVRON_FIRST,
-            Self::ChevronLast => CHEVRON_LAST,
-            Self::ChevronDown => CHEVRON_DOWN,
-            Self::Minus => MINUS,
-            Self::Plus => PLUS,
-            Self::FitWidth => FIT_WIDTH,
-            Self::FitPage => FIT_PAGE,
-            Self::Focus => FOCUS,
-            Self::Fullscreen => FULLSCREEN,
-            Self::More => MORE,
-            Self::Close => X,
-            Self::Minimize => MINUS_WINDOW,
-            Self::Maximize => SQUARE,
-            Self::FolderOpen => FOLDER_OPEN,
+            Self::Book => SharedString::new_static("icons/book.svg"),
+            Self::Grid => SharedString::new_static("icons/grid.svg"),
+            Self::List => SharedString::new_static("icons/list.svg"),
+            Self::FileText => SharedString::new_static("icons/file-text.svg"),
+            Self::Page => SharedString::new_static("icons/page.svg"),
+            Self::Zoom => SharedString::new_static("icons/zoom.svg"),
+            Self::Search => SharedString::new_static("icons/search.svg"),
+            Self::Bookmark => SharedString::new_static("icons/bookmark.svg"),
+            Self::ChevronLeft => SharedString::new_static("icons/chevron-left.svg"),
+            Self::ChevronRight => SharedString::new_static("icons/chevron-right.svg"),
+            Self::ChevronFirst => SharedString::new_static("icons/chevron-first.svg"),
+            Self::ChevronLast => SharedString::new_static("icons/chevron-last.svg"),
+            Self::ChevronDown => SharedString::new_static("icons/chevron-down.svg"),
+            Self::Minus => SharedString::new_static("icons/minus.svg"),
+            Self::Plus => SharedString::new_static("icons/plus.svg"),
+            Self::FitWidth => SharedString::new_static("icons/fit-width.svg"),
+            Self::FitPage => SharedString::new_static("icons/fit-page.svg"),
+            Self::Focus => SharedString::new_static("icons/focus.svg"),
+            Self::Fullscreen => SharedString::new_static("icons/fullscreen.svg"),
+            Self::More => SharedString::new_static("icons/more.svg"),
+            Self::Close => SharedString::new_static("icons/x.svg"),
+            Self::Minimize => SharedString::new_static("icons/minus-window.svg"),
+            Self::Maximize => SharedString::new_static("icons/square.svg"),
+            Self::FolderOpen => SharedString::new_static("icons/folder-open.svg"),
         }
     }
 
     /// Paint the icon at `size` CSS pixels in `color`.
     pub fn element(self, size: f32, color: Rgba) -> AnyElement {
         svg()
-            .data(self.data())
+            .path(self.path())
             .size(px(size))
             .flex_none()
             .text_color(color)

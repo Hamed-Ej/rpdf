@@ -7,10 +7,10 @@
 use super::*;
 
 impl ReaderView {
-    /// Cell under a window-space point. Without `clamp` the point must land
-    /// inside a page; with it, points outside map to the nearest cell, which
-    /// is what a selection drag wants.
-    pub(super) fn hit_cell_at(&self, x: f32, y: f32, clamp: bool) -> Option<(usize, u32)> {
+    /// Page under a window-space point, with the point in that page's display
+    /// coordinates. Shared by selection hit-testing, link hover and mouse-down
+    /// so all three agree on the same layout and geometry.
+    fn page_point_at(&self, x: f32, y: f32) -> Option<(usize, f32, f32)> {
         let (width, height) = (self.viewport_w, self.viewport_h);
         if width <= 0.0 || height <= 0.0 {
             return None;
@@ -43,6 +43,26 @@ impl ReaderView {
         let cx = (x - rail_w) + tab.offset_x;
         let px = (cx - card.x) / layout.scale;
         let py = (cy - card.top) / layout.scale;
+        Some((page, px, py))
+    }
+
+    fn link_in_page(&self, page: usize, px: f32, py: f32) -> Option<(usize, usize)> {
+        let tab = self.tabs.get(self.active)?;
+        tab.doc
+            .links(page)
+            .iter()
+            .position(|link| {
+                px >= link.rect[0] && px <= link.rect[2] && py >= link.rect[1] && py <= link.rect[3]
+            })
+            .map(|index| (page, index))
+    }
+
+    /// Cell under a window-space point. Without `clamp` the point must land
+    /// inside a page; with it, points outside map to the nearest cell, which
+    /// is what a selection drag wants.
+    pub(super) fn hit_cell_at(&self, x: f32, y: f32, clamp: bool) -> Option<(usize, u32)> {
+        let (page, px, py) = self.page_point_at(x, y)?;
+        let tab = self.tabs.get(self.active)?;
         let (base_w, base_h) = tab.doc.page_size(page).unwrap_or((612.0, 792.0));
         if !clamp && !(px >= 0.0 && px <= base_w && py >= 0.0 && py <= base_h) {
             return None;
@@ -53,42 +73,8 @@ impl ReaderView {
 
     /// Link under a window-space point, if any.
     fn link_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
-        let (width, height) = (self.viewport_w, self.viewport_h);
-        if width <= 0.0 || height <= 0.0 {
-            return None;
-        }
-        let tab = self.tabs.get(self.active)?;
-        let computed;
-        let layout = match &tab.live_layout {
-            Some(layout)
-                if (layout.viewport_w - width).abs() < 0.01
-                    && (layout.viewport_h - height).abs() < 0.01 =>
-            {
-                layout
-            }
-            _ => {
-                computed = tab.compute_layout(width, height);
-                &computed
-            }
-        };
-        let rail_w = if self.rail_visible() {
-            self.rail_width
-        } else {
-            0.0
-        };
-        let cy = (y - self.chrome_top()) + tab.offset;
-        let page = layout.page_at(cy);
-        let card = layout.pages[page];
-        let cx = (x - rail_w) + tab.offset_x;
-        let px = (cx - card.x) / layout.scale;
-        let py = (cy - card.top) / layout.scale;
-        let links = tab.doc.links(page);
-        links
-            .iter()
-            .position(|link| {
-                px >= link.rect[0] && px <= link.rect[2] && py >= link.rect[1] && py <= link.rect[3]
-            })
-            .map(|index| (page, index))
+        let (page, px, py) = self.page_point_at(x, y)?;
+        self.link_in_page(page, px, py)
     }
 
     /// Mouse down on the page canvas: focus the reader, follow a link under
@@ -250,19 +236,49 @@ impl ReaderView {
             cx.notify();
         }
 
-        // Link hover (skipped while a selection drag owns the pointer).
+        // Link hover (skipped while a selection drag owns the pointer). The
+        // page lookup is shared by link and text hit-testing, and points over
+        // chrome or the sidebar never map into the scrolled document.
         if !self.selecting {
-            let link = if self.rail_visible() && x < self.rail_width {
-                None
+            let rail_w = if self.rail_visible() {
+                self.rail_width
             } else {
-                self.link_at(x, y)
+                0.0
             };
-            let cursor = if link.is_some() {
-                CursorStyle::PointingHand
-            } else if self.hit_cell_at(x, y, false).is_some() {
-                CursorStyle::IBeam
+            let status_h = if self.fullscreen || self.focus_mode {
+                0.0
             } else {
-                CursorStyle::Arrow
+                theme::STATUSBAR_H
+            };
+            let window_size = window.bounds().size;
+            let over_chrome = x < rail_w
+                || y < self.chrome_top()
+                || y >= window_size.height.as_f32() - status_h;
+            let (link, cursor) = if over_chrome {
+                (None, CursorStyle::Arrow)
+            } else if let Some((page, px, py)) = self.page_point_at(x, y) {
+                let link = self.link_in_page(page, px, py);
+                let over_text = self
+                    .tabs
+                    .get(self.active)
+                    .filter(|tab| {
+                        tab.doc.page_size(page).is_some_and(|(w, h)| {
+                            px >= 0.0 && px <= w && py >= 0.0 && py <= h
+                        })
+                    })
+                    .and_then(|tab| tab.texts.get(&page))
+                    .and_then(|text| text.hit_test(px, py))
+                    .is_some();
+                let cursor = if link.is_some() {
+                    CursorStyle::PointingHand
+                } else if over_text {
+                    CursorStyle::IBeam
+                } else {
+                    CursorStyle::Arrow
+                };
+                (link, cursor)
+            } else {
+                (None, CursorStyle::Arrow)
             };
             if self.hover_link != link || self.hover_cursor != cursor {
                 self.hover_link = link;
@@ -319,7 +335,7 @@ impl ReaderView {
         let released = self.scrollbar.grab.take().is_some();
         let stopped_drag = std::mem::take(&mut self.selecting);
         let stopped_resize = self.resizing_rail.take().is_some();
-        if stopped_resize {
+        if stopped_resize || released {
             self.persist_state();
         }
         if released || stopped_drag || stopped_resize {

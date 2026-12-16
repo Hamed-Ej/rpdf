@@ -7,11 +7,11 @@
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use anyhow::{Context as _, Result, anyhow};
 use async_channel::{Receiver, Sender};
-use gpui::RenderImage;
+use gpui::{RenderImage, SharedString};
 use hayro::hayro_interpret::{InterpreterSettings, TransformExt};
 use hayro::hayro_syntax::Pdf;
 use hayro::hayro_syntax::object::{
@@ -88,24 +88,45 @@ impl TileBase {
     }
 
     /// Build a GPUI image in BGRA order, applying `mode` in the same pass.
+    /// Each theme has a dedicated branch so the per-pixel conversion never
+    /// re-dispatches, and Dim/Dark use lookup tables instead of transcendental
+    /// math per pixel.
     pub fn to_image(&self, mode: ReadingMode) -> Arc<RenderImage> {
         let width = u32::from(self.width);
         let height = u32::from(self.height);
+        let src_pixels = self.rgba.as_chunks::<4>().0;
         let mut out = vec![0u8; self.rgba.len()];
-        for (src, dst) in self
-            .rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(out.as_chunks_mut::<4>().0.iter_mut())
-        {
-            let (r, g, b) = (src[0], src[1], src[2]);
-            let (r, g, b) = apply_mode(mode, r, g, b);
-            // GPUI's image atlas uses DXGI_FORMAT_B8G8R8A8_UNORM for images.
-            dst[0] = b;
-            dst[1] = g;
-            dst[2] = r;
-            dst[3] = src[3];
+        let dst_pixels = out.as_chunks_mut::<4>().0;
+        match mode {
+            ReadingMode::Normal => {
+                for (src, dst) in src_pixels.iter().zip(dst_pixels) {
+                    *dst = [src[2], src[1], src[0], src[3]];
+                }
+            }
+            ReadingMode::Dim => {
+                let lut = dim_lut();
+                for (src, dst) in src_pixels.iter().zip(dst_pixels) {
+                    *dst = [
+                        lut[usize::from(src[2])],
+                        lut[usize::from(src[1])],
+                        lut[usize::from(src[0])],
+                        src[3],
+                    ];
+                }
+            }
+            ReadingMode::Dark => {
+                let tables = dark_tables();
+                for (src, dst) in src_pixels.iter().zip(dst_pixels) {
+                    let (r, g, b) = dark_pixel_fast(tables, src[0], src[1], src[2]);
+                    *dst = [b, g, r, src[3]];
+                }
+            }
+            ReadingMode::Sepia => {
+                for (src, dst) in src_pixels.iter().zip(dst_pixels) {
+                    let (r, g, b) = sepia_pixel(src[0], src[1], src[2]);
+                    *dst = [b, g, r, src[3]];
+                }
+            }
         }
         let buffer = image::RgbaImage::from_raw(width, height, out)
             .expect("tile buffer always matches its dimensions");
@@ -183,7 +204,7 @@ pub struct Link {
 /// One flattened outline entry. `depth` controls indentation in the sidebar.
 #[derive(Clone, Debug)]
 pub struct OutlineEntry {
-    pub title: String,
+    pub title: SharedString,
     pub depth: u16,
     pub page: Option<usize>,
 }
@@ -310,9 +331,12 @@ impl TilePool {
     /// caller can clear its in-flight bookkeeping.
     pub fn set_wanted(
         &mut self,
-        wanted: HashSet<(RenderKind, ReadingMode)>,
+        wanted: &HashSet<(RenderKind, ReadingMode)>,
     ) -> Vec<(RenderKind, ReadingMode)> {
         let mut state = self.shared.state.lock().unwrap();
+        if state.wanted == *wanted {
+            return Vec::new();
+        }
         let generation = state.generation;
         let mut dropped = Vec::new();
         state.queue.retain(|job| {
@@ -323,7 +347,7 @@ impl TilePool {
             }
             keep
         });
-        state.wanted = wanted;
+        state.wanted = wanted.clone();
         dropped
     }
 
@@ -365,6 +389,9 @@ impl Drop for TilePool {
 }
 
 fn worker_loop(shared: Arc<PoolShared>) {
+    // vello_cpu recommends one persistent `Resources` per renderer: it keeps
+    // the glyph preparation cache and atlas warm across tiles.
+    let mut resources = Resources::default();
     loop {
         let job = {
             let mut state = shared.state.lock().unwrap();
@@ -385,7 +412,7 @@ fn worker_loop(shared: Arc<PoolShared>) {
             }
         };
 
-        let result = match execute(job.request) {
+        let result = match execute(job.request, &mut resources) {
             Ok((kind, mode, base, image)) => RenderResult {
                 kind,
                 mode,
@@ -408,7 +435,10 @@ fn worker_loop(shared: Arc<PoolShared>) {
 type JobOutput = (RenderKind, ReadingMode, Option<Arc<TileBase>>, Arc<RenderImage>);
 type JobError = (RenderKind, ReadingMode, String);
 
-fn execute(request: RenderRequest) -> std::result::Result<JobOutput, JobError> {
+fn execute(
+    request: RenderRequest,
+    resources: &mut Resources,
+) -> std::result::Result<JobOutput, JobError> {
     let RenderRequest {
         kind,
         doc,
@@ -421,10 +451,10 @@ fn execute(request: RenderRequest) -> std::result::Result<JobOutput, JobError> {
         None => {
             let rendered = match kind {
                 RenderKind::Tile(key) => doc
-                    .render_tile(key.page as usize, key.out_scale(), key.tile)
+                    .render_tile(key.page as usize, key.out_scale(), key.tile, resources)
                     .map(Arc::new),
                 RenderKind::Thumb(key) => doc
-                    .render_thumbnail(key.page as usize, key.width_px)
+                    .render_thumbnail(key.page as usize, key.width_px, resources)
                     .map(Arc::new),
             };
             match rendered {
@@ -438,33 +468,103 @@ fn execute(request: RenderRequest) -> std::result::Result<JobOutput, JobError> {
     Ok((kind, mode, new_base, image))
 }
 
+/// Dim-mode lookup table, built from the same float formula the original
+/// per-pixel code used so every output byte is identical.
+fn dim_lut() -> &'static [u8; 256] {
+    static LUT: OnceLock<[u8; 256]> = OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|v| (v as f32 * 0.85).round() as u8))
+}
+
+/// Precomputed curves for dark mode. `linear` is the sRGB -> linear table for
+/// 8-bit inputs; `srgb` is a fine-grained linear -> sRGB table indexed by
+/// `v * 65535` so the per-pixel hot loop has no `powf` calls and stays within
+/// one output level of the exact curve.
+struct DarkTables {
+    linear: [f32; 256],
+    srgb: Vec<u8>,
+}
+
+fn dark_tables() -> &'static DarkTables {
+    static TABLES: OnceLock<DarkTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let linear = std::array::from_fn(|v| {
+            let s = v as f32 / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let srgb = (0..=65535u32)
+            .map(|i| {
+                let v = i as f32 / 65535.0;
+                let s = if v <= 0.0031308 {
+                    v * 12.92
+                } else {
+                    1.055 * v.powf(1.0 / 2.4) - 0.055
+                };
+                (s * 255.0).round() as u8
+            })
+            .collect();
+        DarkTables { linear, srgb }
+    })
+}
+
 /// Convert one opaque pixel. Kept as a free function so the mode behaviour is
 /// unit-testable without building images.
-pub(crate) fn apply_mode(mode: ReadingMode, r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+#[cfg(test)]
+fn apply_mode(mode: ReadingMode, r: u8, g: u8, b: u8) -> (u8, u8, u8) {
     match mode {
         ReadingMode::Normal => (r, g, b),
-        ReadingMode::Dim => (
-            (f32::from(r) * 0.85).round() as u8,
-            (f32::from(g) * 0.85).round() as u8,
-            (f32::from(b) * 0.85).round() as u8,
-        ),
-        ReadingMode::Dark => dark_pixel(r, g, b),
-        ReadingMode::Sepia => {
-            // Weighted luma mapped onto a warm cream->dark-brown ramp.
-            let luma = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
-            let out_r = (luma * 0.95 + 15.0).round().clamp(0.0, 255.0) as u8;
-            let out_g = (luma * 0.89 + 12.0).round().clamp(0.0, 255.0) as u8;
-            let out_b = (luma * 0.78 + 10.0).round().clamp(0.0, 255.0) as u8;
-            (out_r, out_g, out_b)
+        ReadingMode::Dim => {
+            let lut = dim_lut();
+            (
+                lut[usize::from(r)],
+                lut[usize::from(g)],
+                lut[usize::from(b)],
+            )
         }
+        ReadingMode::Dark => dark_pixel_fast(dark_tables(), r, g, b),
+        ReadingMode::Sepia => sepia_pixel(r, g, b),
     }
+}
+
+/// Weighted luma mapped onto a warm cream->dark-brown ramp.
+fn sepia_pixel(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    let luma = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
+    let out_r = (luma * 0.95 + 15.0).round().clamp(0.0, 255.0) as u8;
+    let out_g = (luma * 0.89 + 12.0).round().clamp(0.0, 255.0) as u8;
+    let out_b = (luma * 0.78 + 10.0).round().clamp(0.0, 255.0) as u8;
+    (out_r, out_g, out_b)
 }
 
 /// Hue-preserving dark mode: convert to linear light, compute luma, and shift
 /// every channel by the same amount so the new luma is `1 - old_luma`. That
 /// keeps red red-ish instead of turning it cyan the way plain RGB inversion
 /// does. A small warm lift keeps white paper from becoming pure black.
-fn dark_pixel(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+fn dark_pixel_fast(tables: &DarkTables, r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    const WARM_LIFT: [f32; 3] = [0.012, 0.010, 0.006];
+    let lin = [
+        tables.linear[usize::from(r)],
+        tables.linear[usize::from(g)],
+        tables.linear[usize::from(b)],
+    ];
+    let luma = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+    let shift = 1.0 - 2.0 * luma;
+    let to_srgb = |lin: f32, lift: f32| -> u8 {
+        let v = (lin + shift + lift).clamp(0.0, 1.0);
+        tables.srgb[(v * 65535.0).round() as usize]
+    };
+    (
+        to_srgb(lin[0], WARM_LIFT[0]),
+        to_srgb(lin[1], WARM_LIFT[1]),
+        to_srgb(lin[2], WARM_LIFT[2]),
+    )
+}
+
+/// Original per-pixel dark conversion kept for equivalence tests.
+#[cfg(test)]
+fn dark_pixel_reference(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
     fn to_linear(v: u8) -> f32 {
         let s = f32::from(v) / 255.0;
         if s <= 0.04045 {
@@ -805,10 +905,11 @@ fn parse_outline<'a>(
             {
                 return;
             }
-            let title = dict
+            let title: SharedString = dict
                 .get::<PdfString<'a>>("Title")
                 .map(|s| decode_pdf_text(s.as_bytes()))
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .into();
             let page = if let Some(dest) = dict.get::<Object<'a>>("Dest") {
                 dest_page(dest, page_ids, named)
             } else if let Some(action) = dict.get::<Dict<'a>>("A") {
@@ -976,15 +1077,14 @@ impl Document {
     /// sub-rectangle. The returned pixels are light mode, opaque RGBA.
     ///
     /// CPU-bound: call from a worker, never from `render`.
-    pub fn render_tile(&self, index: usize, out_scale: f32, tile: (u16, u16)) -> Result<TileBase> {
-        let page = self
-            .pdf
-            .pages()
-            .get(index)
-            .with_context(|| format!("Page {} is out of range", index + 1))?;
-        let (display_w, display_h) = self
-            .page_size(index)
-            .unwrap_or((612.0, 792.0));
+    pub fn render_tile(
+        &self,
+        index: usize,
+        out_scale: f32,
+        tile: (u16, u16),
+        resources: &mut Resources,
+    ) -> Result<TileBase> {
+        let (display_w, display_h) = self.page_size(index).unwrap_or((612.0, 792.0));
         let full_w = (display_w * out_scale).ceil().max(1.0) as u32;
         let full_h = (display_h * out_scale).ceil().max(1.0) as u32;
         let x0 = u32::from(tile.0) * TILE_SIZE;
@@ -998,67 +1098,52 @@ impl Document {
         }
         let width = (full_w - x0).min(TILE_SIZE) as u16;
         let height = (full_h - y0).min(TILE_SIZE) as u16;
-
-        let cache = RenderCache::new();
-        let mut ctx = RenderContext::new(width, height);
-        // Display points = PDF points * UserUnit, so the transform from PDF
-        // user space to this tile's pixels carries the UserUnit factor too.
-        let base_scale = out_scale * self.user_unit(index);
-        let transform = hayro::kurbo::Affine::translate((-f64::from(x0), -f64::from(y0)))
-            * hayro::kurbo::Affine::scale(f64::from(base_scale))
-            * page.initial_transform(true).to_kurbo();
-        render_into(
-            page,
-            &cache,
-            &InterpreterSettings::default(),
-            &RenderSettings::default(),
-            &mut ctx,
-            transform,
-        );
-        ctx.flush();
-        let mut pixmap = Pixmap::new(width, height);
-        ctx.render_with(
-            &mut pixmap,
-            &mut Resources::default(),
-            RasterizerSettings {
-                target_init: TargetInit::Clear(WHITE),
-                ..Default::default()
-            },
-        );
-
-        let mut rgba = Vec::with_capacity(usize::from(width) * usize::from(height) * 4);
-        for px in pixmap.data() {
-            rgba.extend_from_slice(&[px.r, px.g, px.b, px.a]);
-        }
-        Ok(TileBase {
-            width,
-            height,
-            rgba,
-        })
+        self.rasterize_page(index, width, height, out_scale, (x0, y0), resources)
     }
 
     /// Render a full page as a thumbnail of the given pixel width. Light
     /// pixels only; the caller applies the page theme.
-    pub fn render_thumbnail(&self, index: usize, width_px: u16) -> Result<TileBase> {
+    pub fn render_thumbnail(
+        &self,
+        index: usize,
+        width_px: u16,
+        resources: &mut Resources,
+    ) -> Result<TileBase> {
         let (display_w, display_h) = self.page_size(index).unwrap_or((612.0, 792.0));
         if display_w <= 0.0 || display_h <= 0.0 {
             return Err(anyhow!("Page {} has no area", index + 1));
         }
         let out_scale = f32::from(width_px) / display_w;
         let height_px = (display_h * out_scale).ceil().max(1.0) as u32;
+        let width = width_px.max(1);
+        let height = height_px.min(u32::from(u16::MAX)) as u16;
+        self.rasterize_page(index, width, height, out_scale, (0, 0), resources)
+    }
+
+    /// Rasterize `[offset, offset + size)` of a page into light-mode RGBA.
+    fn rasterize_page(
+        &self,
+        index: usize,
+        width: u16,
+        height: u16,
+        out_scale: f32,
+        offset: (u32, u32),
+        resources: &mut Resources,
+    ) -> Result<TileBase> {
         let page = self
             .pdf
             .pages()
             .get(index)
             .with_context(|| format!("Page {} is out of range", index + 1))?;
-        let width = width_px.max(1);
-        let height = height_px.min(u32::from(u16::MAX)) as u16;
-
         let cache = RenderCache::new();
         let mut ctx = RenderContext::new(width, height);
+        // Display points = PDF points * UserUnit, so the transform from PDF
+        // user space to this raster carries the UserUnit factor too.
         let base_scale = out_scale * self.user_unit(index);
-        let transform = hayro::kurbo::Affine::scale(f64::from(base_scale))
-            * page.initial_transform(true).to_kurbo();
+        let transform =
+            hayro::kurbo::Affine::translate((-f64::from(offset.0), -f64::from(offset.1)))
+                * hayro::kurbo::Affine::scale(f64::from(base_scale))
+                * page.initial_transform(true).to_kurbo();
         render_into(
             page,
             &cache,
@@ -1071,17 +1156,16 @@ impl Document {
         let mut pixmap = Pixmap::new(width, height);
         ctx.render_with(
             &mut pixmap,
-            &mut Resources::default(),
+            resources,
             RasterizerSettings {
                 target_init: TargetInit::Clear(WHITE),
                 ..Default::default()
             },
         );
 
-        let mut rgba = Vec::with_capacity(usize::from(width) * usize::from(height) * 4);
-        for px in pixmap.data() {
-            rgba.extend_from_slice(&[px.r, px.g, px.b, px.a]);
-        }
+        // `Pixmap` already stores premultiplied RGBA8 bytes; copy them once
+        // instead of repacking every pixel field by field.
+        let rgba = pixmap.data_as_u8_slice().to_vec();
         Ok(TileBase {
             width,
             height,
@@ -1130,6 +1214,59 @@ mod tests {
     fn dim_multiplies_lightness() {
         assert_eq!(apply_mode(ReadingMode::Dim, 255, 255, 255), (217, 217, 217));
         assert_eq!(apply_mode(ReadingMode::Dim, 200, 100, 0), (170, 85, 0));
+        // The lookup table matches the original float formula for every byte.
+        let lut = dim_lut();
+        for v in 0..=255u8 {
+            assert_eq!(lut[usize::from(v)], (f32::from(v) * 0.85).round() as u8);
+        }
+    }
+
+    #[test]
+    fn dark_lookup_matches_reference_curve() {
+        let mut max_diff = 0i32;
+        for &r in &[0u8, 1, 15, 37, 64, 128, 190, 254, 255] {
+            for &g in &[0u8, 3, 22, 64, 127, 200, 255] {
+                for &b in &[0u8, 8, 40, 100, 180, 255] {
+                    let fast = apply_mode(ReadingMode::Dark, r, g, b);
+                    let reference = dark_pixel_reference(r, g, b);
+                    let fast = [fast.0, fast.1, fast.2];
+                    let reference = [reference.0, reference.1, reference.2];
+                    for (a, b) in fast.into_iter().zip(reference) {
+                        max_diff = max_diff.max((i32::from(a) - i32::from(b)).abs());
+                    }
+                }
+            }
+        }
+        assert!(max_diff <= 1, "dark LUT drifted by {max_diff}");
+    }
+
+    #[test]
+    fn mode_image_conversion_matches_pixel_mode() {
+        let rgba: Vec<u8> = (0..256u32)
+            .flat_map(|i| {
+                let r = i as u8;
+                let g = (i.wrapping_mul(3) & 255) as u8;
+                let b = (i.wrapping_mul(7) & 255) as u8;
+                [r, g, b, 255]
+            })
+            .collect();
+        let base = TileBase {
+            width: 16,
+            height: 16,
+            rgba: rgba.clone(),
+        };
+        for mode in ReadingMode::ALL {
+            let image = base.to_image(mode);
+            let bytes = image.as_bytes(0).unwrap();
+            for (index, src) in rgba.as_chunks::<4>().0.iter().enumerate() {
+                let (r, g, b) = apply_mode(mode, src[0], src[1], src[2]);
+                assert_eq!(
+                    &bytes[index * 4..index * 4 + 4],
+                    &[b, g, r, 255],
+                    "mode {mode:?} pixel {index}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1187,7 +1324,10 @@ mod tests {
         let last_x = (cols as u32 - 1) * TILE_SIZE;
         let last_y = (rows as u32 - 1) * TILE_SIZE;
         assert!(last_x < full_w && last_y < full_h);
-        let tile = doc.render_tile(0, out_scale, (cols - 1, rows - 1)).unwrap();
+        let mut resources = Resources::default();
+        let tile = doc
+            .render_tile(0, out_scale, (cols - 1, rows - 1), &mut resources)
+            .unwrap();
         assert!(u32::from(tile.width) <= TILE_SIZE);
         assert!(tile.width as u32 == (full_w - last_x).min(TILE_SIZE));
         assert_eq!(tile.rgba.len(), usize::from(tile.width) * usize::from(tile.height) * 4);
@@ -1207,7 +1347,7 @@ mod tests {
         };
         let mut pool = TilePool::new(1);
         let (generation, _) = pool.new_generation();
-        pool.set_wanted(HashSet::from([(
+        pool.set_wanted(&HashSet::from([(
             RenderKind::Tile(key),
             ReadingMode::Dark,
         )]));
@@ -1227,7 +1367,7 @@ mod tests {
         assert!(first.image.is_some());
 
         // Second request asks only for the Sepia derivative of that base.
-        pool.set_wanted(HashSet::from([(
+        pool.set_wanted(&HashSet::from([(
             RenderKind::Tile(key),
             ReadingMode::Sepia,
         )]));

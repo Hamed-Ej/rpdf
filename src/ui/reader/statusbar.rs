@@ -13,7 +13,7 @@ impl ReaderView {
     ) -> AnyElement {
         let has_doc = !self.tabs.is_empty();
         let tab = self.tabs.get(self.active);
-        let filename = tab.map(|t| t.doc.file_name());
+        let filename = tab.map(|t| t.name.clone());
         let count = tab.map(|t| t.doc.page_count()).unwrap_or(0);
         let page = tab.map(|t| t.page).unwrap_or(0);
         let zoom = if has_doc {
@@ -84,7 +84,9 @@ impl ReaderView {
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if has_doc { theme.ink } else { theme.muted })
-                            .child(filename.unwrap_or_else(|| "No document".to_string())),
+                            .child(
+                                filename.unwrap_or_else(|| SharedString::new_static("No document")),
+                            ),
                     ),
             )
             .child(status_divider(theme))

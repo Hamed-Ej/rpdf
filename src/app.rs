@@ -23,7 +23,9 @@ pub fn run() {
     // `rpdf a.pdf b.pdf` opens each document in its own tab.
     let initial_paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_platform::application()
+        .with_assets(crate::ui::reader::RpdfAssets)
+        .run(move |cx: &mut App| {
         register_fonts(cx);
 
         let bounds = Bounds::centered(None, size(px(1180.0), px(860.0)), cx);

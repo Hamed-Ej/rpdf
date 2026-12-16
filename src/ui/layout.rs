@@ -213,7 +213,7 @@ impl PageLayout {
             .pages
             .partition_point(|page| page.top + page.height < offset);
         let last = self.pages.partition_point(|page| page.top <= bottom);
-        first.min(last)..last.max(first.min(last))
+        first.min(last)..last
     }
 
     /// Page cards intersecting an arbitrary content rectangle (used for the

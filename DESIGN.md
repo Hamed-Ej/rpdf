@@ -295,4 +295,14 @@ banner above the status bar rather than replacing it.
 | Windowed focus mode (`Ctrl+Shift+F` / toolbar / More / `Esc`) | built |
 | Crisp exact-scale tiling, smooth animated zoom, live two-way sidebar resize | built |
 | Text search, selection, links, page themes, bookmarks, persistence | built |
+| Resource/CPU optimization pass (cached layout/assets, LUT pixel themes, lazy text, coalesced tile results) | built |
 | Tests (`cargo test`) | see `PLAN.md` |
+
+## 8. Performance architecture
+
+- **Rendering:** one persistent `vello_cpu::Resources` per tile worker keeps glyph/atlas caches warm between jobs. Tiles and thumbnails go straight from the pixmap's premultiplied RGBA bytes into GPUI's BGRA texture path without an intermediate image encode/decode. Worker results are drained in bursts (`try_recv`) and installed under a single UI update/notification.
+- **Scheduling:** the active tab caches its page layout (`Arc<PageLayout>`) and sidebar geometry (`Arc<RailLayout>`); tile scheduling hashes the inputs into a `ScheduleKey` and becomes a no-op on idle frames. The wanted set is compared before touching the worker pool. Thumbnail and outline views iterate only their binary-searched visible range.
+- **Pixel themes:** Normal is a straight BGRA swizzle, Dim uses an exact 8-bit lookup table, Dark uses linear/sRGB lookup tables (within one output level of the reference curve), and Sepia uses the same weighted-luma curve. All derive from the cached light base, so only one rasterization per page/scale is needed per theme change.
+- **Text:** folded search indexes are built lazily on first search per page; ordinary extraction only collects positioned cells. Queries are normalized once, matching avoids per-cell allocations, and background prefetch avoids repainting off-screen pages. Closing search trims cached text back to a local window plus any selected pages.
+- **UI hot paths:** icon SVGs are embedded through GPUI's `AssetSource` and kept as static `SharedString` paths; tab filenames/paths, outline titles, tabular font features and rail geometry are cached; persistence compares snapshots and runs on settle/release rather than every frame; pointer hit-testing shares one layout/page lookup across links and selection. Evicted GPU textures are dropped on the owning window.
+- **Binary:** release builds use thin LTO and strip PE symbols, keeping the Windows executable around 22 MB with no runtime assets except bundled fonts/icons embedded at build time.

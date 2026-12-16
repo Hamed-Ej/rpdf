@@ -9,50 +9,63 @@ impl ReaderView {
     pub(super) fn request_texts(&mut self, first: usize, last: usize, cx: &mut Context<Self>) {
         let active = self.active;
         let search_wants_all = self.search.open && !self.search.query.is_empty();
-        let Some(tab) = self.tabs.get(active) else {
-            return;
-        };
-        if tab.text_in_flight.is_some() {
-            return;
-        }
-        let current = tab.page;
-        let mut candidate: Option<(usize, usize)> = None;
-        for index in first..=last {
-            if index >= tab.doc.page_count()
-                || tab.texts.contains_key(&index)
-                || tab.text_failed.contains(&index)
-            {
-                continue;
+        let candidate = {
+            let Some(tab) = self.tabs.get_mut(active) else {
+                return;
+            };
+            if tab.text_in_flight.is_some() {
+                return;
             }
-            let distance = index.abs_diff(current);
-            if candidate.is_none_or(|(_, other)| distance < other) {
-                candidate = Some((index, distance));
-            }
-        }
-        // Visible pages already have text, or none are left: keep prefetching
-        // the rest in the background so selection and search can start
-        // instantly. Search extracts every page; reading stays local to the
-        // current page so a huge document does not spin the CPU.
-        if candidate.is_none() {
             let count = tab.doc.page_count();
-            let radius = if search_wants_all { count } else { 4 };
-            for offset in 0..count {
-                let index = if search_wants_all {
-                    (current + offset) % count
-                } else {
-                    offset
-                };
-                if index.abs_diff(current) > radius {
-                    continue;
-                }
+            if count == 0 || tab.texts.len() + tab.text_failed.len() >= count {
+                return;
+            }
+            let current = tab.page;
+            let mut candidate: Option<(usize, usize)> = None;
+            for index in first..=last.min(count.saturating_sub(1)) {
                 if tab.texts.contains_key(&index) || tab.text_failed.contains(&index) {
                     continue;
                 }
-                if candidate.is_none_or(|(_, other)| index.abs_diff(current) < other) {
-                    candidate = Some((index, index.abs_diff(current)));
+                let distance = index.abs_diff(current);
+                if candidate.is_none_or(|(_, other)| distance < other) {
+                    candidate = Some((index, distance));
                 }
             }
-        }
+            // Visible pages already have text, or none are left: keep prefetching
+            // the rest in the background so selection and search can start
+            // instantly. Search extracts every page; reading stays local to the
+            // current page so a huge document does not spin the CPU.
+            if candidate.is_none() {
+                if search_wants_all {
+                    if !tab.text_searching {
+                        tab.text_searching = true;
+                        tab.text_cursor = current % count;
+                    }
+                    let cursor = tab.text_cursor % count;
+                    for step in 0..count {
+                        let index = (cursor + step) % count;
+                        if tab.texts.contains_key(&index) || tab.text_failed.contains(&index) {
+                            continue;
+                        }
+                        candidate = Some((index, index.abs_diff(current)));
+                        tab.text_cursor = (index + 1) % count;
+                        break;
+                    }
+                } else {
+                    tab.text_searching = false;
+                    let lo = current.saturating_sub(4);
+                    let hi = (current + 4).min(count - 1);
+                    for index in lo..=hi {
+                        if tab.texts.contains_key(&index) || tab.text_failed.contains(&index) {
+                            continue;
+                        }
+                        candidate = Some((index, index.abs_diff(current)));
+                        break;
+                    }
+                }
+            }
+            candidate
+        };
         if let Some((index, _)) = candidate {
             self.request_text(index, cx);
         }
@@ -82,7 +95,7 @@ impl ReaderView {
                 let Some(position) = this.tabs.iter().position(|tab| tab.id == tab_id) else {
                     return;
                 };
-                {
+                let (active, visible, has_selection) = {
                     let tab = &mut this.tabs[position];
                     if tab.text_in_flight == Some(index) {
                         tab.text_in_flight = None;
@@ -95,15 +108,38 @@ impl ReaderView {
                             tab.text_failed.insert(index);
                         }
                     }
+                    let visible = tab
+                        .live_layout
+                        .as_ref()
+                        .is_some_and(|layout| {
+                            layout
+                                .visible_range(tab.offset, layout.viewport_h)
+                                .contains(&index)
+                        });
+                    (
+                        this.active == position,
+                        visible,
+                        tab.selection.is_some(),
+                    )
+                };
+                if !active {
+                    return;
                 }
-                if this
-                    .tabs
-                    .get(this.active)
-                    .is_some_and(|tab| tab.id == tab_id)
-                {
-                    this.fold_search_page(tab_id, index, cx);
+                let hits_added = this.fold_search_page(tab_id, index, cx);
+                let search = &this.search;
+                let searching = search.open && !search.query.is_empty();
+                // Background prefetch normally targets off-screen pages: waking
+                // the UI for those just repaints an identical frame. Search
+                // progress is refreshed when hits arrive, on a coarse stride and
+                // when the scan completes.
+                let progress = searching
+                    && (hits_added
+                        || search.scanned.len().is_multiple_of(8)
+                        || search.scanned.len()
+                            >= this.tabs[position].doc.page_count());
+                if visible || has_selection || progress {
+                    cx.notify();
                 }
-                cx.notify();
             })
             .ok();
         })
@@ -113,7 +149,7 @@ impl ReaderView {
     /// Fold a newly extracted page into the active search results, keeping the
     /// current hit pointing at the same match and jumping to the first hit if
     /// there was none before.
-    fn fold_search_page(&mut self, tab_id: u64, page: usize, cx: &mut Context<Self>) {
+    fn fold_search_page(&mut self, tab_id: u64, page: usize, cx: &mut Context<Self>) -> bool {
         if !self.search.open
             || self.search.query.is_empty()
             || self.search.tab_id != tab_id
@@ -121,7 +157,7 @@ impl ReaderView {
             || self.search.scanned_options != self.search.options
             || self.search.scanned.contains(&page)
         {
-            return;
+            return false;
         }
         let found = match self
             .tabs
@@ -129,66 +165,56 @@ impl ReaderView {
             .find(|tab| tab.id == tab_id)
             .and_then(|tab| tab.texts.get(&page))
         {
-            Some(text) => text.find_options(&self.search.query, self.search.options),
+            Some(text) => text.find_normalized(&self.search.normalized_query, self.search.options),
             None => Vec::new(),
         };
         self.search.scanned.insert(page);
-        let count = self
-            .tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .map(|tab| tab.doc.page_count())
-            .unwrap_or(1);
-        let jump = if found.is_empty() {
+        let found_any = !found.is_empty();
+        let jump = if !found_any {
             None
         } else {
+            let new_hits: Vec<SearchHit> = found
+                .into_iter()
+                .map(|(start, end)| SearchHit { page, start, end })
+                .collect();
             let previous = self
                 .search
                 .current
                 .and_then(|index| self.search.hits.get(index))
                 .copied();
-            let mut added = false;
-            for (start, end) in found {
-                let hit = SearchHit { page, start, end };
-                let at = self
-                    .search
-                    .hits
-                    .partition_point(|other| (other.page, other.start) < (hit.page, hit.start));
-                self.search.hits.insert(at, hit);
-                added = true;
-            }
-            if !added {
-                None
-            } else {
-                match previous {
-                    Some(previous) => {
-                        if let Some(index) =
-                            self.search.hits.iter().position(|hit| *hit == previous)
-                        {
-                            self.search.current = Some(index);
-                        }
-                        None
+            let at = self
+                .search
+                .hits
+                .partition_point(|other| (other.page, other.start) < (page, 0));
+            self.search.hits.splice(at..at, new_hits);
+            match previous {
+                Some(previous) => {
+                    if let Some(index) = self.search.hits.iter().position(|hit| *hit == previous)
+                    {
+                        self.search.current = Some(index);
                     }
-                    None => {
-                        self.search.current = Some(0);
-                        self.search.hits.first().copied()
-                    }
+                    None
+                }
+                None => {
+                    self.search.current = Some(0);
+                    self.search.hits.first().copied()
                 }
             }
         };
-        if self.tabs.iter().find(|tab| tab.id == tab_id).is_some()
-            && self.search.scanned.len() >= count
-        {
-            // Scanning finished; nothing extra to request.
-        }
         if let Some(hit) = jump {
-            let _ = cx;
             self.scroll_to_hit(hit, cx);
         }
+        found_any
     }
 
     pub(super) fn reset_search(&mut self) {
         self.search = SearchState::default();
+        // A full-document search extracts every page. Once search is closed,
+        // keep only the local reading window (plus any selected pages) so a
+        // large document does not retain every page's text cells forever.
+        for tab in &mut self.tabs {
+            tab.trim_texts(TEXT_KEEP_RADIUS);
+        }
     }
 
     pub(super) fn search_config_matches(&self) -> bool {
@@ -202,6 +228,10 @@ impl ReaderView {
         self.search.current = None;
         self.search.scanned.clear();
         self.search.scanned_query = self.search.query.clone();
+        self.search.normalized_query = crate::text::normalize_query(
+            &self.search.query,
+            self.search.options.case_sensitive,
+        );
         self.search.scanned_options = self.search.options;
         let Some(tab) = self.tabs.get(self.active) else {
             self.search.tab_id = 0;
@@ -211,23 +241,20 @@ impl ReaderView {
         if self.search.query.is_empty() {
             return;
         }
+        let normalized = &self.search.normalized_query;
         let mut hits = Vec::new();
-        let mut scanned = HashSet::new();
         for (page, text) in &tab.texts {
-            for (start, end) in text.find_options(&self.search.query, self.search.options) {
+            for (start, end) in text.find_normalized(normalized, self.search.options) {
                 hits.push(SearchHit {
                     page: *page,
                     start,
                     end,
                 });
             }
-            scanned.insert(*page);
-        }
-        for page in &tab.text_failed {
-            scanned.insert(*page);
         }
         hits.sort_by_key(|hit| (hit.page, hit.start));
-        self.search.scanned = scanned;
+        self.search.scanned.extend(tab.texts.keys());
+        self.search.scanned.extend(&tab.text_failed);
         self.search.hits = hits;
         if !self.search.hits.is_empty() {
             self.search.current = Some(0);

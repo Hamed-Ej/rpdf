@@ -8,6 +8,8 @@
 //! spaces where the PDF only moved the pen, order the cells into lines, and
 //! expose search, hit-testing and range geometry over the cell list.
 
+use std::sync::OnceLock;
+
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::{
@@ -50,13 +52,12 @@ pub struct PageText {
     pub cells: Vec<TextCell>,
     /// Lines in reading order, for binary-search hit testing.
     lines: Vec<TextLine>,
-    /// Folded, lowercased, whitespace-collapsed text for searching.
-    hay: Vec<char>,
-    /// Maps each character of `hay` back to its cell index.
-    hay_map: Vec<u32>,
-    /// Folded, case-preserving text for case-sensitive searching.
-    hay_case: Vec<char>,
-    hay_case_map: Vec<u32>,
+    /// Folded, lowercased, whitespace-collapsed text plus the map back to cell
+    /// indices. Built on first search so ordinary reading and selection never
+    /// pay the memory or CPU for a search index.
+    hay: OnceLock<(Vec<char>, Vec<u32>)>,
+    /// Case-preserving search index, likewise built on first use.
+    hay_case: OnceLock<(Vec<char>, Vec<u32>)>,
 }
 
 impl PageText {
@@ -66,27 +67,30 @@ impl PageText {
     /// inclusive cell indices.
     #[cfg(test)]
     pub fn find(&self, query: &str) -> Vec<(u32, u32)> {
-        self.find_options(query, SearchOptions::default())
+        let q = normalize_query(query, false);
+        self.find_normalized(&q, SearchOptions::default())
     }
 
-    /// Find every occurrence of `query` under `options`. Matching folds
-    /// diacritics and ligatures (`ﬁ` -> `fi`), ignores soft hyphens and joins
-    /// hyphenated line breaks, and collapses whitespace runs to one space.
-    pub fn find_options(&self, query: &str, options: SearchOptions) -> Vec<(u32, u32)> {
-        let (hay, map) = if options.case_sensitive {
-            (&self.hay_case, &self.hay_case_map)
+    /// Find every occurrence of an already-normalized query. Callers searching
+    /// many pages for the same query normalize once instead of per page.
+    pub fn find_normalized(&self, q: &[char], options: SearchOptions) -> Vec<(u32, u32)> {
+        let index = if options.case_sensitive {
+            self.hay_case
+                .get_or_init(|| build_search_index(&self.cells, true))
         } else {
-            (&self.hay, &self.hay_map)
+            self.hay
+                .get_or_init(|| build_search_index(&self.cells, false))
         };
-        let q = normalize_query(query, options.case_sensitive);
+        let (hay, map) = (&index.0[..], &index.1[..]);
         if q.is_empty() || q.len() > hay.len() {
             return Vec::new();
         }
         let m = q.len();
+        let first = q[0];
         let mut hits = Vec::new();
         let mut i = 0;
         while i + m <= hay.len() {
-            if hay[i..i + m] == q[..] {
+            if hay[i] == first && hay[i..i + m] == *q {
                 let boundary_ok = if options.whole_word {
                     let before = i > 0 && is_word_char(hay[i - 1]);
                     let after = i + m < hay.len() && is_word_char(hay[i + m]);
@@ -536,7 +540,7 @@ fn strip_diacritic(ch: char) -> Option<char> {
     Some(base)
 }
 
-fn normalize_query(query: &str, case_sensitive: bool) -> Vec<char> {
+pub(crate) fn normalize_query(query: &str, case_sensitive: bool) -> Vec<char> {
     let mut out = Vec::new();
     let mut pending_space = false;
     for ch in query.chars() {
@@ -610,6 +614,7 @@ impl Device<'_> for TextDevice {
         }
         self.last_run = Some(sig);
 
+        let mut chars = Vec::new();
         for (i, glyph) in glyphs.iter().enumerate() {
             let t = props.transform * glyph.transform();
             let [ta, tb, tc, td, te, tf] = t.as_coeffs();
@@ -648,14 +653,15 @@ impl Device<'_> for TextDevice {
                 advance = fallback;
             }
 
-            let chars = glyph_chars(glyph);
+            chars.clear();
+            glyph_chars_into(glyph, &mut chars);
             if chars.is_empty() {
                 continue;
             }
             let count = chars.len() as f64;
             let baseline = tf;
             let origin_x = te;
-            for (j, ch) in chars.into_iter().enumerate() {
+            for (j, &ch) in chars.iter().enumerate() {
                 let x0 = advance * j as f64 / count;
                 let x1 = advance * (j + 1) as f64 / count;
                 let rect = glyph_rect(&t, x0, x1);
@@ -715,22 +721,20 @@ fn glyph_rect(t: &Affine, x0: f64, x1: f64) -> [f64; 4] {
     ]
 }
 
-fn glyph_chars(glyph: &Glyph<'_>) -> Vec<char> {
-    let mut out = Vec::new();
+fn glyph_chars_into(glyph: &Glyph<'_>, out: &mut Vec<char>) {
     match glyph.as_unicode() {
-        Some(BfString::Char(ch)) => push_printable(&mut out, ch),
+        Some(BfString::Char(ch)) => push_printable(out, ch),
         Some(BfString::String(text)) => {
             for ch in text.chars() {
-                push_printable(&mut out, ch);
+                push_printable(out, ch);
             }
         }
         None => {
             if let Some(ch) = fallback_char(glyph.char_code()) {
-                push_printable(&mut out, ch);
+                push_printable(out, ch);
             }
         }
     }
-    out
 }
 
 fn push_printable(out: &mut Vec<char>, ch: char) {
@@ -904,14 +908,22 @@ fn build_page_text(mut raw: Vec<RawCell>) -> PageText {
         }
     }
 
-    // Searching index: fold diacritics and ligatures, drop soft hyphens, join
-    // hyphenated line breaks, collapse whitespace, map back to cells.
-    let mut hay = Vec::new();
-    let mut hay_map = Vec::new();
-    let mut hay_case = Vec::new();
-    let mut hay_case_map = Vec::new();
+    PageText {
+        cells,
+        lines,
+        hay: OnceLock::new(),
+        hay_case: OnceLock::new(),
+    }
+}
+
+/// Build the folded search index for a page. `case_sensitive` preserves case
+/// while still folding ligatures, diacritics, hyphenated breaks and whitespace.
+fn build_search_index(cells: &[TextCell], case_sensitive: bool) -> (Vec<char>, Vec<u32>) {
+    let mut hay = Vec::with_capacity(cells.len());
+    let mut map = Vec::with_capacity(cells.len());
     let mut pending_space: Option<u32> = None;
     let mut suppress_space = false;
+    let mut folded = Vec::new();
     let mut index = 0usize;
     while index < cells.len() {
         let ch = cells[index].ch;
@@ -920,7 +932,7 @@ fn build_page_text(mut raw: Vec<RawCell>) -> PageText {
             continue;
         }
         let is_hyphen = matches!(ch, '-' | '\u{2010}' | '\u{2011}');
-        if is_hyphen && hyphen_ends_line(&cells, index) {
+        if is_hyphen && hyphen_ends_line(cells, index) {
             suppress_space = true;
             index += 1;
             continue;
@@ -937,35 +949,19 @@ fn build_page_text(mut raw: Vec<RawCell>) -> PageText {
                 suppress_space = false;
             } else {
                 hay.push(' ');
-                hay_map.push(ws);
-                hay_case.push(' ');
-                hay_case_map.push(ws);
+                map.push(ws);
             }
         }
         let index_u = index as u32;
-        let mut lower = Vec::new();
-        fold_push(&mut lower, ch, false);
-        for c in lower {
+        folded.clear();
+        fold_push(&mut folded, ch, case_sensitive);
+        for &c in &folded {
             hay.push(c);
-            hay_map.push(index_u);
-        }
-        let mut caseless = Vec::new();
-        fold_push(&mut caseless, ch, true);
-        for c in caseless {
-            hay_case.push(c);
-            hay_case_map.push(index_u);
+            map.push(index_u);
         }
         index += 1;
     }
-
-    PageText {
-        cells,
-        lines,
-        hay,
-        hay_map,
-        hay_case,
-        hay_case_map,
-    }
+    (hay, map)
 }
 
 /// True when the hyphen at `index` is the last glyph on its line, i.e. only
@@ -1067,10 +1063,8 @@ mod tests {
         let page = PageText {
             cells,
             lines: Vec::new(),
-            hay: hay.clone(),
-            hay_map: map,
-            hay_case: hay,
-            hay_case_map: Vec::new(),
+            hay: OnceLock::from((hay.clone(), map)),
+            hay_case: OnceLock::new(),
         };
         // "world again" spans the line break.
         let hits = page.find("WORLD   again");
@@ -1104,10 +1098,8 @@ mod tests {
         let page = PageText {
             cells,
             lines: Vec::new(),
-            hay: Vec::new(),
-            hay_map: Vec::new(),
-            hay_case: Vec::new(),
-            hay_case_map: Vec::new(),
+            hay: OnceLock::new(),
+            hay_case: OnceLock::new(),
         };
         assert_eq!(page.word_at(5), (4, 6));
         assert_eq!(page.line_at(5), (0, 6));

@@ -1,6 +1,7 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
@@ -23,6 +24,7 @@ mod canvas;
 mod chrome;
 mod dialogs;
 mod icons;
+pub(crate) use icons::RpdfAssets;
 mod input;
 mod render;
 mod search;
@@ -145,6 +147,8 @@ const TOOLBAR_MINIMAL_W: f32 = 880.0;
 /// Base pixel caches are bounded independently of the GPU image cache.
 const BASE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const IMAGE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// Pages of extracted text kept around the current page after a search ends.
+const TEXT_KEEP_RADIUS: usize = 32;
 /// Distance from the viewport edge where a selection drag starts auto-scroll.
 const AUTO_SCROLL_EDGE: f32 = 44.0;
 const AUTO_SCROLL_SPEED: f32 = 900.0;
@@ -228,6 +232,7 @@ struct SearchState {
     current: Option<usize>,
     tab_id: u64,
     scanned_query: String,
+    normalized_query: Vec<char>,
     scanned_options: SearchOptions,
     scanned: HashSet<usize>,
 }
@@ -314,6 +319,8 @@ fn ease_out_cubic(t: f32) -> f32 {
     1.0 - inv * inv * inv
 }
 
+type LayoutCache = RefCell<Option<(f32, f32, f32, Arc<PageLayout>)>>;
+
 /// One open document. Every tab keeps its own page theme, zoom, position,
 /// worker pool and caches, so switching documents never re-renders what is
 /// already cached.
@@ -321,8 +328,16 @@ struct Tab {
     /// Stable handle for background results, which outlive tab indices.
     id: u64,
     doc: Arc<Document>,
+    /// File name and full path cached once so chrome and persistence never
+    /// re-format the path every frame.
+    name: SharedString,
+    path_display: SharedString,
     /// Page sizes cached once for layout.
     sizes: Vec<(f32, f32)>,
+    /// Sidebar thumbnail geometry, derived once from page sizes.
+    rail: Arc<RailLayout>,
+    /// Last computed page layout, keyed by `(scale, viewport_w, viewport_h)`.
+    layout_cache: LayoutCache,
     mode: ReadingMode,
     pool: TilePool,
     generation: u64,
@@ -342,6 +357,9 @@ struct Tab {
     texts: HashMap<usize, Arc<PageText>>,
     text_failed: HashSet<usize>,
     text_in_flight: Option<usize>,
+    /// Next page to inspect for background extraction during a search scan.
+    text_cursor: usize,
+    text_searching: bool,
     selection: Option<Selection>,
     /// Scroll positions to return to from internal link / outline jumps.
     back_stack: Vec<(usize, f32)>,
@@ -370,7 +388,7 @@ struct Tab {
     /// scale and tile rasterization waits for the transition to settle.
     zoom_anim: Option<ZoomAnim>,
     /// Last layout used, to anchor reading position across resize/reflow.
-    live_layout: Option<PageLayout>,
+    live_layout: Option<Arc<PageLayout>>,
 }
 
 impl Tab {
@@ -384,10 +402,17 @@ impl Tab {
             tallest = tallest.max(size.1);
             sizes.push(size);
         }
+        let name: SharedString = doc.file_name().into();
+        let path_display: SharedString = doc.path().to_string_lossy().into_owned().into();
+        let rail = Arc::new(rail_layout_for(&sizes));
         Self {
             id,
             doc: Arc::new(doc),
+            name,
+            path_display,
             sizes,
+            rail,
+            layout_cache: RefCell::new(None),
             mode: ReadingMode::Normal,
             pool: TilePool::new(default_worker_count()),
             generation: 0,
@@ -403,6 +428,8 @@ impl Tab {
             texts: HashMap::new(),
             text_failed: HashSet::new(),
             text_in_flight: None,
+            text_cursor: 0,
+            text_searching: false,
             selection: None,
             back_stack: Vec::new(),
             zoom_mode: ZoomMode::FitWidth,
@@ -445,20 +472,55 @@ impl Tab {
         )
     }
 
-    fn target_layout(&self, viewport_w: f32, viewport_h: f32) -> PageLayout {
+    fn cached_layout(&self, scale: f32, viewport_w: f32, viewport_h: f32) -> Arc<PageLayout> {
+        if let Some((cached_scale, cached_w, cached_h, layout)) = &*self.layout_cache.borrow()
+            && (cached_scale - scale).abs() < 1e-5
+            && (cached_w - viewport_w).abs() < 0.01
+            && (cached_h - viewport_h).abs() < 0.01
+        {
+            return layout.clone();
+        }
+        let layout = Arc::new(PageLayout::compute(
+            &self.sizes,
+            scale,
+            viewport_w,
+            viewport_h,
+        ));
+        *self.layout_cache.borrow_mut() =
+            Some((scale, viewport_w, viewport_h, layout.clone()));
+        layout
+    }
+
+    fn target_layout(&self, viewport_w: f32, viewport_h: f32) -> Arc<PageLayout> {
         let scale = self.target_scale(viewport_w, viewport_h);
-        PageLayout::compute(&self.sizes, scale, viewport_w, viewport_h)
+        self.cached_layout(scale, viewport_w, viewport_h)
+    }
+
+    /// Drop extracted page text outside the local reading window, keeping
+    /// any pages covered by the current selection so copy still works.
+    fn trim_texts(&mut self, radius: usize) {
+        let selected = self.selection.map(|selection| {
+            let (a, b) = selection.ordered();
+            (a.page, b.page)
+        });
+        let current = self.page;
+        self.texts.retain(|page, _| {
+            page.abs_diff(current) <= radius
+                || selected.is_some_and(|(a, b)| *page >= a && *page <= b)
+        });
+        self.text_searching = false;
+        self.text_cursor = current;
     }
 
     /// Layout for the frame being drawn: the animated visual scale while a
     /// zoom transition runs, otherwise the mode's target scale.
-    fn compute_layout(&self, viewport_w: f32, viewport_h: f32) -> PageLayout {
+    fn compute_layout(&self, viewport_w: f32, viewport_h: f32) -> Arc<PageLayout> {
         let scale = self
             .zoom_anim
             .as_ref()
             .map(|anim| anim.scale)
             .unwrap_or_else(|| self.target_scale(viewport_w, viewport_h));
-        PageLayout::compute(&self.sizes, scale, viewport_w, viewport_h)
+        self.cached_layout(scale, viewport_w, viewport_h)
     }
 
     /// Drop queued jobs and in-flight bookkeeping for a fresh tile view.
@@ -599,9 +661,12 @@ impl Tab {
         wanted: HashSet<(RenderKind, ReadingMode)>,
         requests: Vec<(u8, RenderKind, ReadingMode)>,
     ) {
-        let dropped = self.pool.set_wanted(wanted);
-        for identity in dropped {
-            self.in_flight.remove(&identity);
+        if self.wanted != wanted {
+            let dropped = self.pool.set_wanted(&wanted);
+            self.wanted = wanted;
+            for identity in dropped {
+                self.in_flight.remove(&identity);
+            }
         }
         let generation = self.generation;
         for (priority, kind, mode) in requests {
@@ -622,17 +687,16 @@ impl Tab {
         }
     }
 
-    /// Nearest cached tile scale for the same page and mode, excluding
-    /// `target_out_micros`. The whole previous raster at that scale is drawn
-    /// beneath exact-scale tiles while the new grid renders, so fallback
-    /// coverage never depends on tile indices lining up across scales.
-    fn fallback_tile_scale(
+    /// Nearest cached tile scale for each page in the cache, for the given
+    /// mode and excluding `target_out_micros`. Scanning the image cache once
+    /// per frame is much cheaper than once per visible page with missing
+    /// tiles, and keeps the same fallback raster selection.
+    fn fallback_tile_scales(
         &self,
-        page: usize,
         target_out_micros: u32,
         mode: ReadingMode,
-    ) -> Option<u32> {
-        let mut best: Option<(u32, u32)> = None;
+    ) -> HashMap<usize, u32> {
+        let mut best: HashMap<usize, (u32, u32)> = HashMap::new();
         for (kind, image_mode) in self.images.keys() {
             if *image_mode != mode {
                 continue;
@@ -640,15 +704,19 @@ impl Tab {
             let RenderKind::Tile(key) = kind else {
                 continue;
             };
-            if key.page as usize != page || key.out_scale_micros == target_out_micros {
+            if key.out_scale_micros == target_out_micros {
                 continue;
             }
+            let page = key.page as usize;
             let diff = key.out_scale_micros.abs_diff(target_out_micros);
-            if best.is_none_or(|(other, _)| diff < other) {
-                best = Some((diff, key.out_scale_micros));
+            let entry = best.entry(page).or_insert((u32::MAX, 0));
+            if diff < entry.0 {
+                *entry = (diff, key.out_scale_micros);
             }
         }
-        best.map(|(_, micros)| micros)
+        best.into_iter()
+            .map(|(page, (_, micros))| (page, micros))
+            .collect()
     }
 }
 
@@ -666,20 +734,64 @@ struct Scrollbar {
     lit: f32,
 }
 
-/// Vertical metrics for the sidebar's thumbnail list.
+/// Inputs that determine the scheduled tile set. When this is unchanged and
+/// no zoom debounce is pending, `schedule_tiles` is a no-op.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ScheduleKey {
+    tab_id: u64,
+    scale_bits: u32,
+    viewport_w_bits: u32,
+    viewport_h_bits: u32,
+    offset_bits: u32,
+    offset_x_bits: u32,
+    dpr_milli: u16,
+    mode: ReadingMode,
+    animating_zoom: bool,
+    rail_pages: bool,
+    rail_offset_bits: u32,
+    rail_view_bits: u32,
+    tile_scale_bits: u32,
+    tile_dpr: u16,
+}
+
+/// Vertical metrics for the sidebar's thumbnail list. Tops and bottoms grow
+/// monotonically, so visible slices are found with `partition_point`.
 struct RailLayout {
     tops: Vec<f32>,
     heights: Vec<f32>,
+    bottoms: Vec<f32>,
     total: f32,
 }
 
-fn rail_layout(tab: &Tab) -> RailLayout {
-    let count = tab.doc.page_count();
+impl RailLayout {
+    /// Inclusive index range of items intersecting `[top, bottom]`, plus one
+    /// item of runway on each side (matching the original linear scan).
+    fn visible_range(&self, top: f32, bottom: f32) -> (usize, usize) {
+        let count = self.tops.len();
+        if count == 0 {
+            return (0, 0);
+        }
+        let first_match = self.bottoms.partition_point(|&item_bottom| item_bottom < top);
+        let first_scan = if first_match == count { 0 } else { first_match };
+        let first = first_scan.saturating_sub(1);
+        let last_match = self.tops.partition_point(|&item_top| item_top <= bottom);
+        let last_scan = if last_match == 0 {
+            count - 1
+        } else {
+            last_match - 1
+        };
+        let last = (last_scan + 1).min(count - 1);
+        (first, last)
+    }
+}
+
+fn rail_layout_for(sizes: &[(f32, f32)]) -> RailLayout {
+    let count = sizes.len();
     let mut tops = Vec::with_capacity(count);
     let mut heights = Vec::with_capacity(count);
+    let mut bottoms = Vec::with_capacity(count);
     let mut cursor = RAIL_TOP;
-    for (index, &(width, height)) in tab.sizes.iter().enumerate() {
-        let _ = index;
+    for &(width, height) in sizes {
         let thumb_h = if width > 0.0 {
             height * (THUMB_W / width)
         } else {
@@ -688,12 +800,14 @@ fn rail_layout(tab: &Tab) -> RailLayout {
         let item_h = thumb_h + THUMB_LABEL_GAP + THUMB_LABEL_H;
         tops.push(cursor);
         heights.push(item_h);
+        bottoms.push(cursor + item_h);
         cursor += item_h + RAIL_GAP;
     }
     let total = (cursor - RAIL_GAP + RAIL_BOTTOM).max(0.0);
     RailLayout {
         tops,
         heights,
+        bottoms,
         total,
     }
 }
@@ -763,6 +877,8 @@ pub struct ReaderView {
     /// GPU textures evicted on tab close, drained with `drop_image`.
     gpu_drops: Vec<Arc<RenderImage>>,
     reduce_motion: bool,
+    /// Last tile-scheduling inputs, so idle frames skip rebuilding the set.
+    schedule_key: Option<ScheduleKey>,
 }
 
 impl ReaderView {
@@ -869,6 +985,7 @@ impl ReaderView {
             viewport_h: 0.0,
             gpu_drops: Vec::new(),
             reduce_motion: false,
+            schedule_key: None,
         };
 
         if initial_paths.is_empty() {
@@ -936,9 +1053,16 @@ impl ReaderView {
         };
         let rx = tab.pool.results();
         cx.spawn(async move |this, cx| {
-            while let Ok(result) = rx.recv().await {
+            while let Ok(first) = rx.recv().await {
+                // Results often arrive in bursts (one frame of tiles finishing
+                // together). Install the whole burst under a single UI update
+                // and notification instead of waking the window per tile.
+                let mut batch = vec![first];
+                while let Ok(result) = rx.try_recv() {
+                    batch.push(result);
+                }
                 let alive = this
-                    .update(cx, |this, cx| this.handle_render_result(tab_id, result, cx))
+                    .update(cx, |this, cx| this.handle_render_results(tab_id, batch, cx))
                     .unwrap_or(false);
                 if !alive {
                     break;
@@ -948,41 +1072,45 @@ impl ReaderView {
         .detach();
     }
 
-    fn handle_render_result(
+    fn handle_render_results(
         &mut self,
         tab_id: u64,
-        result: RenderResult,
+        results: Vec<RenderResult>,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(position) = self.tabs.iter().position(|tab| tab.id == tab_id) else {
-            // The tab is gone; drop the texture on its next frame if any.
-            if let Some(image) = result.image {
-                self.gpu_drops.push(image);
+            // The tab is gone; drop the textures on its next frame if any.
+            for result in results {
+                if let Some(image) = result.image {
+                    self.gpu_drops.push(image);
+                }
             }
             return false;
         };
         let active = self.active == position;
         let tab = &mut self.tabs[position];
-        tab.in_flight.remove(&(result.kind, result.mode));
-        match result.error {
-            Some(error) => {
-                tab.failed.insert((result.kind, result.mode));
-                if active {
-                    self.error = Some(error.into());
+        for result in results {
+            tab.in_flight.remove(&(result.kind, result.mode));
+            match result.error {
+                Some(error) => {
+                    tab.failed.insert((result.kind, result.mode));
+                    if active {
+                        self.error = Some(error.into());
+                    }
                 }
-            }
-            None => {
-                let mut base_bytes = 0usize;
-                if let Some(base) = result.base {
-                    base_bytes = base.byte_len();
-                    tab.insert_base(result.kind, base);
-                }
-                if let Some(image) = result.image {
-                    let bytes = tab.image_byte_len(result.kind).max(base_bytes);
-                    tab.insert_image(result.kind, result.mode, image, bytes);
-                }
-                if active && self.error.is_some() {
-                    self.error = None;
+                None => {
+                    let mut base_bytes = 0usize;
+                    if let Some(base) = result.base {
+                        base_bytes = base.byte_len();
+                        tab.insert_base(result.kind, base);
+                    }
+                    if let Some(image) = result.image {
+                        let bytes = tab.image_byte_len(result.kind).max(base_bytes);
+                        tab.insert_image(result.kind, result.mode, image, bytes);
+                    }
+                    if active && self.error.is_some() {
+                        self.error = None;
+                    }
                 }
             }
         }
@@ -1013,7 +1141,7 @@ impl ReaderView {
         };
         let mode = tab.mode;
         SavedState {
-            path: Some(tab.doc.path().to_string_lossy().into_owned()),
+            path: Some(tab.path_display.to_string()),
             page,
             zoom: tab.zoom,
             night: mode == ReadingMode::Dark,
@@ -1031,7 +1159,7 @@ impl ReaderView {
         let Some(tab) = self.tabs.get(self.active) else {
             return Vec::new();
         };
-        let path = tab.doc.path().to_string_lossy().into_owned();
+        let path = tab.path_display.as_str();
         let mut mine: Vec<Bookmark> = self
             .bookmarks
             .iter()
@@ -1046,7 +1174,7 @@ impl ReaderView {
         let Some(tab) = self.tabs.get(self.active) else {
             return false;
         };
-        let path = tab.doc.path().to_string_lossy().into_owned();
+        let path = tab.path_display.as_str();
         let page = page_zero_based + 1;
         self.bookmarks
             .iter()
@@ -1058,7 +1186,7 @@ impl ReaderView {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        let path = tab.doc.path().to_string_lossy().into_owned();
+        let path = tab.path_display.as_str();
         let page = (tab.page + 1).min(tab.doc.page_count().max(1));
         if let Some(at) = self
             .bookmarks
@@ -1067,6 +1195,7 @@ impl ReaderView {
         {
             self.bookmarks.remove(at);
         } else {
+            let path = tab.path_display.to_string();
             self.bookmarks.push(Bookmark { path, page });
             self.bookmarks.sort_by_key(|b| b.page);
         }
@@ -1159,7 +1288,7 @@ impl ReaderView {
             return;
         }
         if let Some(previous) = self.tabs.get_mut(self.active) {
-            let dropped = previous.pool.set_wanted(HashSet::new());
+            let dropped = previous.pool.set_wanted(&HashSet::new());
             for identity in dropped {
                 previous.in_flight.remove(&identity);
             }
@@ -1243,7 +1372,10 @@ impl ReaderView {
 
 /// Tabular figures, so a changing page count or zoom does not jitter.
 fn tabular_numerals() -> FontFeatures {
-    FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
+    static FEATURES: OnceLock<FontFeatures> = OnceLock::new();
+    FEATURES
+        .get_or_init(|| FontFeatures(Arc::new(vec![("tnum".to_string(), 1)])))
+        .clone()
 }
 
 fn prev_char_boundary(text: &str, at: usize) -> usize {

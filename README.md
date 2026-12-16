@@ -21,6 +21,14 @@ A native, dark-first PDF reader built around a single quiet window:
 
 The interface follows a dark-first orange-on-black system with a matching warm light palette when the OS is in light mode. Everything is driven by tokens in [`src/theme.rs`](src/theme.rs); no mock controls or hard-coded chrome.
 
+## Performance
+
+- **Off the UI thread, on demand.** Pages render as exact-scale tiles on persistent worker pools; each worker keeps its rasterizer glyph resources warm across jobs, and results arrive in coalesced batches under one UI update.
+- **Cheap frames.** Page layout, sidebar thumbnail geometry and chrome strings are cached and shared (`Arc`/`SharedString`), the tile scheduler skips idle frames, SVG icons come from an embedded asset source, and state is written only when navigation or zoom settles.
+- **Bounded memory.** Base rasters and GPU textures use bounded LRU caches; extracted text is lazy, full-document search text is trimmed back to the local reading window when search closes, and closed tabs release their textures immediately.
+- **Fast pixel work.** Page themes convert from cached light pixels with dedicated per-mode loops, lookup tables for Dim/Dark, and direct BGRA swizzles; rasterizer output is copied once from hayro with no image encode/decode round trip.
+- **Small release binary.** Thin LTO and symbol stripping keep the Windows release executable compact (~22 MB).
+
 ## Run
 
 ```powershell

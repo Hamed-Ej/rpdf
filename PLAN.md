@@ -79,8 +79,8 @@ src/
 1. **Open** (`Ctrl+O`, `+`, More → Open PDF…, empty-state button, CLI args, drag-drop) → file picker or path → `Document::open` → new tab appended.
 2. Each tab owns its `Document`, page index, zoom mode, scroll/animation state, page image cache, text cache, search index and selection. Switching tabs swaps the active index without re-rasterizing.
 3. `render()` composes title bar, toolbar, sidebar + canvas, status bar, overlays. `layout::PageLayout` computes page positions from cached page sizes, viewport size and zoom/fit mode.
-4. Visible pages are requested via background tasks at the exact effective raster scale (`layout.scale * DPR`, quantized only to millionths for the cache key; `tile_grid` for large zoom, thumbnails at low resolution); results fold into the tab's cache and trigger `cx.notify()`. Tiles are drawn at native pixel size (no scale-bucket resampling or overlap stretch), so text stays crisp. Evicted GPU textures are drained on the owning window.
-5. Text extraction is lazy and incremental (`PageText` cells); search, selection, copy and outlines build on it.
+4. Visible pages are requested via background tasks at the exact effective raster scale (`layout.scale * DPR`, quantized only to millionths for the cache key; `tile_grid` for large zoom, thumbnails at low resolution); results fold into the tab's cache in coalesced bursts and trigger one `cx.notify()` per batch. Tiles are drawn at native pixel size (no scale-bucket resampling or overlap stretch), so text stays crisp. Evicted GPU textures are drained on the owning window. Idle frames skip scheduling via a cached schedule key, and the wanted set is compared before locking the worker pool.
+5. Text extraction is lazy and incremental (`PageText` cells); search, selection, copy and outlines build on it. Folded search indexes are built on first search, search queries are normalized once, off-screen prefetch does not wake the UI unnecessarily, and closing search trims far-away cached page text.
 6. Input: GPUI actions dispatch from key context (`Rpdf`, `Rail`, `Search`, `Pill`, `Zoom`); scroll/zoom animation ticks run on the display frame clock.
 
 ### Key invariants
@@ -168,7 +168,15 @@ See [DESIGN.md](DESIGN.md) for the full system and reference mock.
 - [x] Raster debounce paused during zoom motion and started after settle; frame clock drives animation frames; `reduce_motion` snaps immediately.
 - [x] Whole previous-scale raster backdrop under exact tiles with 1 px overlap on resampled frames, preventing white strips/seams while tile grids change.
 
-### M5 — Finish
+### M4.8 - Performance and resource optimization - done
+- [x] Per-mode pixel conversion with LUTs for Dim/Dark and direct premultiplied-RGBA-to-BGRA swizzle; cached light bases reused across page themes; persistent `Resources` per tile worker.
+- [x] Coalesced tile-result bursts into one UI update; compare wanted sets before locking the pool; idle frames skip tile scheduling entirely.
+- [x] Shared cached page layouts, rail layouts and binary-searched visible ranges; cached tab names/paths, outline titles and font features; embedded SVG assets via `AssetSource`.
+- [x] Lazy search index construction, single-pass query normalization, allocation-free cell folding, search-scan notification throttling, and text cache trimming after search closes.
+- [x] Persistence only on settle/release with snapshot equality; shared pointer hit-testing layout lookup; evicted textures dropped once on the owning window.
+- [x] Release profile strips PE symbols and uses thin LTO; docs synchronized; clippy/tests/build verified.
+
+### M5 - Finish
 - [ ] Release packaging: custom app icon/installer bundle for Windows (later macOS/Linux).
 - [ ] Password-protected PDFs (`Pdf::new_with_password`).
 - [ ] Presentation/two-page spreads and per-document tab restore.

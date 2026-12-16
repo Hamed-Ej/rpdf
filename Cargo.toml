@@ -35,9 +35,9 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 opt-level = 3
-
-[profile.release.package."*"]
-opt-level = 3
+# The GNU toolchain keeps a full PE symbol table by default; the release
+# binary does not need it and stripping cuts roughly a third of the size.
+strip = "symbols"
 
 [lints.rust]
 # MinGW's linker warns that GPUI's resource manifest duplicates one it already has.

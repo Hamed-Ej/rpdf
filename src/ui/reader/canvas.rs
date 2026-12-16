@@ -130,7 +130,7 @@ impl ReaderView {
         }
         let target_scale = tab.target_scale(width, height);
         tab.zoom = target_scale;
-        let after = PageLayout::compute(&tab.sizes, target_scale, width, height);
+        let after = tab.cached_layout(target_scale, width, height);
 
         let fit_page_transition =
             mode == ZoomMode::FitPage && previous_mode != ZoomMode::FitPage && count > 0;
@@ -414,61 +414,75 @@ impl ReaderView {
     fn step_zoom(&mut self, now: Instant, width: f32, height: f32) -> bool {
         let active = self.active;
         let snap = self.reduce_motion;
-        let Some(tab) = self.tabs.get_mut(active) else {
-            return false;
-        };
-        let Some(anim) = tab.zoom_anim.as_mut() else {
-            return false;
-        };
-        let t = if anim.duration <= 0.0 {
-            1.0
-        } else {
-            ((now - anim.started).as_secs_f32() / anim.duration).clamp(0.0, 1.0)
-        };
-        let done = snap || t >= 1.0;
-        let eased = if done { 1.0 } else { ease_out_cubic(t) };
-        anim.apply_eased(eased);
-        let scale = anim.scale;
-        let page = anim.anchor_page;
-        let fx = anim.anchor_fx;
-        let fy = anim.anchor_fy;
-        let anchor_x = anim.from_x + (anim.to_x - anim.from_x) * eased;
-        let anchor_y = anim.from_y + (anim.to_y - anim.from_y) * eased;
+        let finished = {
+            let Some(tab) = self.tabs.get_mut(active) else {
+                return false;
+            };
+            let Some(anim) = tab.zoom_anim.as_mut() else {
+                return false;
+            };
+            let t = if anim.duration <= 0.0 {
+                1.0
+            } else {
+                ((now - anim.started).as_secs_f32() / anim.duration).clamp(0.0, 1.0)
+            };
+            let done = snap || t >= 1.0;
+            let eased = if done { 1.0 } else { ease_out_cubic(t) };
+            anim.apply_eased(eased);
+            let scale = anim.scale;
+            let page = anim.anchor_page;
+            let fx = anim.anchor_fx;
+            let fy = anim.anchor_fy;
+            let anchor_x = anim.from_x + (anim.to_x - anim.from_x) * eased;
+            let anchor_y = anim.from_y + (anim.to_y - anim.from_y) * eased;
 
-        let layout = PageLayout::compute(&tab.sizes, scale, width, height);
-        let (offset, offset_x) =
-            zoom_anchor_offsets(&layout, page, fx, fy, anchor_x, anchor_y, height);
-        tab.offset = offset;
-        tab.target = offset;
-        tab.offset_x = offset_x;
-        tab.target_x = offset_x;
-        tab.content_height = layout.total_h;
-        tab.view_height = height;
-        if layout.page_count() > 0 {
-            tab.page = layout.page_at(offset + height * 0.5);
+            let layout = tab.cached_layout(scale, width, height);
+            let (offset, offset_x) =
+                zoom_anchor_offsets(&layout, page, fx, fy, anchor_x, anchor_y, height);
+            tab.offset = offset;
+            tab.target = offset;
+            tab.offset_x = offset_x;
+            tab.target_x = offset_x;
+            tab.content_height = layout.total_h;
+            tab.view_height = height;
+            if layout.page_count() > 0 {
+                tab.page = layout.page_at(offset + height * 0.5);
+            }
+            tab.live_layout = Some(layout);
+            if done {
+                tab.zoom_anim = None;
+                tab.zoom = tab.target_scale(width, height);
+            }
+            done
+        };
+        if finished {
+            self.persist_state();
         }
-        tab.live_layout = Some(layout);
-        if done {
-            tab.zoom_anim = None;
-        }
-        !done
+        !finished
     }
 
     fn step_scroll(&mut self, dt: f32) -> bool {
         let active = self.active;
         let snap = self.reduce_motion;
-        let Some(tab) = self.tabs.get_mut(active) else {
-            self.scrolling = false;
-            return false;
+        let settled = {
+            let Some(tab) = self.tabs.get_mut(active) else {
+                self.scrolling = false;
+                return false;
+            };
+            let remaining = tab.target - tab.offset;
+            if remaining.abs() < MIN_STEP || snap {
+                tab.offset = tab.target;
+                true
+            } else {
+                tab.offset += remaining * (1.0 - (-dt / self.scroll_tau).exp());
+                false
+            }
         };
-        let remaining = tab.target - tab.offset;
-        if remaining.abs() < MIN_STEP || snap {
-            tab.offset = tab.target;
+        if settled {
             self.scrolling = false;
-            return false;
+            self.persist_state();
         }
-        tab.offset += remaining * (1.0 - (-dt / self.scroll_tau).exp());
-        true
+        !settled
     }
 
     fn step_rail(&mut self, dt: f32) -> bool {
@@ -535,11 +549,36 @@ impl ReaderView {
         self.cycle_tab(-1, cx);
     }
 
+    fn schedule_key(&self, active: usize, layout: &PageLayout, dpr_now: u16) -> ScheduleKey {
+        let tab = &self.tabs[active];
+        ScheduleKey {
+            tab_id: tab.id,
+            scale_bits: layout.scale.to_bits(),
+            viewport_w_bits: layout.viewport_w.to_bits(),
+            viewport_h_bits: layout.viewport_h.to_bits(),
+            offset_bits: tab.offset.to_bits(),
+            offset_x_bits: tab.offset_x.to_bits(),
+            dpr_milli: dpr_now,
+            mode: tab.mode,
+            animating_zoom: tab.zoom_anim.is_some(),
+            rail_pages: self.rail_visible() && self.sidebar_tab == SidebarTab::Pages,
+            rail_offset_bits: self.rail_offset.to_bits(),
+            rail_view_bits: self.rail_view.to_bits(),
+            tile_scale_bits: tab.tile_scale.to_bits(),
+            tile_dpr: tab.tile_dpr,
+        }
+    }
+
     /// Build the wanted set for the active tab (visible tiles, one-tile margin,
     /// neighbour pages, then visible thumbnails) and queue missing work.
     fn schedule_tiles(&mut self, active: usize, layout: &PageLayout, dpr: f32) {
-        let mode = self.tabs[active].mode;
         let dpr_now = dpr_milli(dpr);
+        let key = self.schedule_key(active, layout, dpr_now);
+        let pending_deadline = self.tabs[active].zoom_deadline.is_some();
+        if !pending_deadline && self.schedule_key == Some(key) {
+            return;
+        }
+        let mode = self.tabs[active].mode;
         let rail_pages = self.rail_visible() && self.sidebar_tab == SidebarTab::Pages;
         let rail_offset = self.rail_offset;
         let rail_view = if self.rail_view > 0.0 {
@@ -683,7 +722,7 @@ impl ReaderView {
         }
 
         if rail_pages {
-            let rl = rail_layout(tab);
+            let rl = tab.rail.clone();
             if !rl.tops.is_empty() {
                 let view_top = rail_offset;
                 let view_bottom = rail_offset + rail_view;
@@ -716,6 +755,7 @@ impl ReaderView {
 
         requests.sort_by_key(|(priority, _, _)| *priority);
         tab.apply_wanted(wanted, requests);
+        self.schedule_key = Some(self.schedule_key(active, layout, dpr_now));
     }
 
     fn scrollbar_hover(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
@@ -898,7 +938,6 @@ impl ReaderView {
             layout
         };
         self.rail_view = height;
-        self.persist_state();
 
         self.schedule_tiles(active, &layout, dpr);
         // Keep frames coming while a zoom transition runs or the raster
@@ -907,7 +946,7 @@ impl ReaderView {
             window.request_animation_frame();
         }
 
-        let visible = layout.visible_range(layout.viewport_h * 0.0 + self.tabs[active].offset, height);
+        let visible = layout.visible_range(self.tabs[active].offset, height);
         if !visible.is_empty() {
             self.request_texts(visible.start, visible.end - 1, cx);
         }
@@ -928,25 +967,25 @@ impl ReaderView {
             && !self.search.query.is_empty()
             && self.search_config_matches();
         let current_hit = self.search.current;
-        let mut hits_by_page: HashMap<usize, Vec<(usize, SearchHit)>> = HashMap::new();
+        // Hits are sorted by page, so only the visible slice is scanned and
+        // bucketed by its page offset instead of hashing every hit each frame.
+        let visible_len = visible.len();
+        let mut hits_by_page: Vec<Vec<(usize, SearchHit)>> = if search_here {
+            vec![Vec::new(); visible_len]
+        } else {
+            Vec::new()
+        };
         if search_here {
-            for (hit_index, hit) in self.search.hits.iter().enumerate() {
-                if hit.page >= visible.start && hit.page < visible.end {
-                    hits_by_page
-                        .entry(hit.page)
-                        .or_default()
-                        .push((hit_index, *hit));
-                }
+            let hits = &self.search.hits;
+            let start = hits.partition_point(|hit| hit.page < visible.start);
+            let end = hits.partition_point(|hit| hit.page < visible.end);
+            for (hit_index, hit) in hits[start..end].iter().enumerate() {
+                hits_by_page[hit.page - visible.start].push((start + hit_index, *hit));
             }
         }
-        let texts: HashMap<usize, Arc<PageText>> = visible
+        let texts: Vec<Option<Arc<PageText>>> = visible
             .clone()
-            .filter_map(|index| {
-                self.tabs[active]
-                    .texts
-                    .get(&index)
-                    .map(|text| (index, text.clone()))
-            })
+            .map(|index| self.tabs[active].texts.get(&index).cloned())
             .collect();
 
         let out_scale = out_scale_from_micros(tile_out_micros);
@@ -960,8 +999,9 @@ impl ReaderView {
         let draw_y0 = offset - tile_step_css;
         let draw_y1 = offset + height + tile_step_css;
 
-        let mut pages: Vec<AnyElement> = Vec::with_capacity(visible.len());
-        for index in visible.clone() {
+        let mut pages: Vec<AnyElement> = Vec::with_capacity(visible_len);
+        let mut fallback_scales: Option<HashMap<usize, u32>> = None;
+        for (page_slot, index) in visible.clone().enumerate() {
             let Some(page) = layout.page_rect(index) else {
                 continue;
             };
@@ -1032,11 +1072,12 @@ impl ReaderView {
                         );
                     }
                 }
-                let fallback = self.tabs[active].fallback_tile_scale(
-                    index,
-                    tile_out_micros,
-                    mode,
-                );
+                let fallback = fallback_scales
+                    .get_or_insert_with(|| {
+                        self.tabs[active].fallback_tile_scales(tile_out_micros, mode)
+                    })
+                    .get(&index)
+                    .copied();
                 if let Some(fb_micros) = fallback {
                     let fb_out = out_scale_from_micros(fb_micros);
                     let fb_step = if fb_out > 0.0 {
@@ -1098,8 +1139,9 @@ impl ReaderView {
             }
 
             let mut overlay: Vec<AnyElement> = Vec::new();
-            if let Some(text) = texts.get(&index)
-                && let Some(hits) = hits_by_page.get(&index)
+            let text = texts.get(page_slot).and_then(|text| text.as_deref());
+            if let Some(text) = text
+                && let Some(hits) = hits_by_page.get(page_slot)
             {
                 for (hit_index, hit) in hits {
                     let is_current = current_hit == Some(*hit_index);
@@ -1117,7 +1159,7 @@ impl ReaderView {
                 }
             }
             if let Some(selection) = selection
-                && let Some(text) = texts.get(&index)
+                && let Some(text) = text
                 && let Some((start, end)) =
                     selection_range_on_page(selection, index, text.cells.len())
             {

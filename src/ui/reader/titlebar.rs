@@ -111,8 +111,8 @@ impl ReaderView {
             return div().into_any_element();
         };
         let selected = index == self.active;
-        let name = tab.doc.file_name();
-        let full_path = tab.doc.path().to_string_lossy().into_owned();
+        let name = tab.name.clone();
+        let full_path = tab.path_display.clone();
         let hovered = self.hovered_tab == Some(index);
 
         let badge = div()

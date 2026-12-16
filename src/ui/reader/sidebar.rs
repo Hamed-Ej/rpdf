@@ -213,7 +213,7 @@ impl ReaderView {
         let Some(tab) = self.tabs.get(active) else {
             return div().into_any_element();
         };
-        let layout = rail_layout(tab);
+        let layout = tab.rail.clone();
         let current = tab.page;
         let count = layout.tops.len();
         if count == 0 {
@@ -236,36 +236,18 @@ impl ReaderView {
         let offset = self.rail_offset;
 
         // Visible slice with one item of runway each way.
-        let top = offset;
-        let bottom = offset + height;
-        let mut first = 0usize;
-        let mut last = count - 1;
-        for index in 0..count {
-            if layout.tops[index] + layout.heights[index] >= top {
-                first = index;
-                break;
-            }
-        }
-        for index in (0..count).rev() {
-            if layout.tops[index] <= bottom {
-                last = index;
-                break;
-            }
-        }
-        first = first.saturating_sub(1);
-        last = (last + 1).min(count - 1);
-
+        let (first, last) = layout.visible_range(offset, offset + height);
         let selection = self.rail_selection;
         let sidebar_w = self.rail_width;
         let thumb_w = THUMB_W.min(sidebar_w - 32.0).max(80.0);
-        let mut items: Vec<AnyElement> = Vec::with_capacity(last - first + 1);
+        let mut items: Vec<AnyElement> = Vec::with_capacity((last + 1).saturating_sub(first));
+        // Thumbnails are scheduled by `schedule_tiles` at THUMB_W * dpr;
+        // read that exact pixel width here.
+        let dpr = window.scale_factor().max(1.0);
+        let width_px = (THUMB_W * dpr).round().clamp(16.0, f32::from(u16::MAX)) as u16;
         for index in first..=last {
             let item_h = layout.heights[index];
             let thumb_h = (item_h - THUMB_LABEL_GAP - THUMB_LABEL_H).max(1.0);
-            // Thumbnails are scheduled by `schedule_tiles` at THUMB_W * dpr;
-            // read that exact pixel width here.
-            let dpr = window.scale_factor().max(1.0);
-            let width_px = (THUMB_W * dpr).round().clamp(16.0, f32::from(u16::MAX)) as u16;
             let kind = RenderKind::Thumb(ThumbKey {
                 page: index as u32,
                 width_px,
@@ -432,12 +414,7 @@ impl ReaderView {
         let Some(tab) = self.tabs.get(active) else {
             return div().into_any_element();
         };
-        let outline: Vec<(String, u16, Option<usize>)> = tab
-            .doc
-            .outline()
-            .iter()
-            .map(|e| (e.title.clone(), e.depth, e.page))
-            .collect();
+        let outline = tab.doc.outline();
         if outline.is_empty() {
             self.rail_content = height;
             return div()
@@ -455,7 +432,8 @@ impl ReaderView {
                 .into_any_element();
         }
         let current = tab.page;
-        let total = RAIL_TOP + outline.len() as f32 * OUTLINE_ROW_H + RAIL_BOTTOM;
+        let outline_len = outline.len();
+        let total = RAIL_TOP + outline_len as f32 * OUTLINE_ROW_H + RAIL_BOTTOM;
         self.rail_content = total;
         let max = (total - height).max(0.0);
         self.rail_target = self.rail_target.clamp(0.0, max);
@@ -464,16 +442,18 @@ impl ReaderView {
 
         let first = ((offset - RAIL_TOP) / OUTLINE_ROW_H).floor().max(0.0) as usize;
         let last = (((offset + height - RAIL_TOP) / OUTLINE_ROW_H).ceil() as usize + 1)
-            .min(outline.len())
+            .min(outline_len)
             .max(first + 1)
-            .min(outline.len().max(1));
+            .min(outline_len.max(1));
 
-        let mut items: Vec<AnyElement> = Vec::new();
-        for (index, (title, depth, page)) in outline.iter().enumerate().take(last).skip(first) {
+        let mut items: Vec<AnyElement> = Vec::with_capacity(last.saturating_sub(first));
+        for (index, entry) in outline.iter().enumerate().take(last).skip(first) {
             let top = RAIL_TOP + index as f32 * OUTLINE_ROW_H;
-            let is_current = *page == Some(current);
+            let page = entry.page;
+            let depth = entry.depth;
+            let is_current = page == Some(current);
             let clickable = page.is_some();
-            let label: SharedString = title.clone().into();
+            let label = entry.title.clone();
             let mut row = div()
                 .id(("outline-row", index))
                 .absolute()
@@ -516,7 +496,7 @@ impl ReaderView {
                     .flex()
                     .items_center()
                     .gap(px(theme::SPACE_1))
-                    .pl(px(*depth as f32 * 14.0))
+                    .pl(px(depth as f32 * 14.0))
                     .min_w(px(0.0))
                     .child(
                         div()
@@ -526,7 +506,7 @@ impl ReaderView {
                             .truncate()
                             .child(label),
                     )
-                    .when_some(*page, |this, p| {
+                    .when_some(page, |this, p| {
                         this.child(
                             div()
                                 .flex_none()
@@ -669,13 +649,11 @@ impl ReaderView {
                                 let path = this
                                     .tabs
                                     .get(this.active)
-                                    .map(|t| t.doc.path().to_string_lossy().into_owned())
+                                    .map(|t| t.path_display.clone())
                                     .unwrap_or_default();
-                                if let Some(at) = this
-                                    .bookmarks
-                                    .iter()
-                                    .position(|b| b.path == path && b.page == page_one_based)
-                                {
+                                if let Some(at) = this.bookmarks.iter().position(|b| {
+                                    b.path == path.as_str() && b.page == page_one_based
+                                }) {
                                     this.bookmarks.remove(at);
                                 }
                                 this.persist_state();
@@ -718,15 +696,15 @@ impl ReaderView {
 
     fn sidebar_search(&mut self, theme: Theme, cx: &mut Context<Self>, height: f32) -> AnyElement {
         let tab_id = self.tabs.get(self.active).map(|tab| tab.id);
-        let hits: Vec<SearchHit> = if self.search.tab_id == tab_id.unwrap_or(0) {
-            self.search.hits.clone()
+        let hits_len = if self.search.tab_id == tab_id.unwrap_or(0) {
+            self.search.hits.len()
         } else {
-            Vec::new()
+            0
         };
         let current_hit = self.search.current;
         let spacing = RAIL_TOP;
 
-        if hits.is_empty() {
+        if hits_len == 0 {
             self.rail_content = height;
             let message = if self.search.query.is_empty() {
                 "Search the document with Ctrl+F."
@@ -753,7 +731,7 @@ impl ReaderView {
                 .into_any_element();
         }
 
-        let total = spacing + hits.len() as f32 * SEARCH_ROW_H + RAIL_BOTTOM;
+        let total = spacing + hits_len as f32 * SEARCH_ROW_H + RAIL_BOTTOM;
         self.rail_content = total;
         let max = (total - height).max(0.0);
         self.rail_target = self.rail_target.clamp(0.0, max);
@@ -775,13 +753,14 @@ impl ReaderView {
 
         let first = ((offset - spacing) / SEARCH_ROW_H).floor().max(0.0) as usize;
         let last = (((offset + height - spacing) / SEARCH_ROW_H).ceil() as usize + 1)
-            .min(hits.len())
+            .min(hits_len)
             .max(first + 1)
-            .min(hits.len().max(1));
+            .min(hits_len.max(1));
 
         let active = self.active;
-        let mut items: Vec<AnyElement> = Vec::new();
-        for (index, hit) in hits.iter().enumerate().take(last).skip(first) {
+        let mut items: Vec<AnyElement> = Vec::with_capacity(last.saturating_sub(first));
+        for index in first..last {
+            let hit = self.search.hits[index];
             let top = spacing + index as f32 * SEARCH_ROW_H;
             let is_current = current_hit == Some(index);
             let snippet = self
@@ -840,7 +819,7 @@ impl ReaderView {
                                             } else {
                                                 theme.muted
                                             })
-                                            .child(format!("{}/{}", index + 1, hits.len())),
+                                            .child(format!("{}/{}", index + 1, hits_len)),
                                     ),
                             )
                             .child(line1)
@@ -886,7 +865,7 @@ impl ReaderView {
         let current = self.rail_selection.unwrap_or(tab.page);
         let next = (current as isize + delta).clamp(0, count as isize - 1) as usize;
         self.rail_selection = Some(next);
-        let layout = rail_layout(&self.tabs[self.active]);
+        let layout = self.tabs[self.active].rail.clone();
         self.reveal_index(next, &layout);
         cx.notify();
     }
