@@ -1,0 +1,1382 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::prelude::*;
+use gpui::*;
+
+use crate::document::{
+    Document, LinkTarget, ReadingMode, RenderKind, RenderRequest, RenderResult, TILE_SIZE,
+    ThumbKey, TileBase, TileKey, TilePool, default_worker_count, dpr_milli, out_scale_from_micros,
+    out_scale_micros,
+};
+use crate::state::{self, Bookmark, SavedState, SidebarMode};
+use crate::text::{PageText, SearchOptions};
+use crate::theme::{self, Theme};
+use crate::ui::layout::{
+    MAX_SCALE, MIN_SCALE, PageLayout, ZoomMode, chrome_top_h, fit_scale, page_viewport,
+    zoom_anchor_offsets,
+};
+
+mod canvas;
+mod chrome;
+mod dialogs;
+mod icons;
+mod input;
+mod render;
+mod search;
+mod sidebar;
+mod statusbar;
+mod titlebar;
+mod toolbar;
+
+actions!(
+    rpdf,
+    [
+        OpenDocument,
+        NextPage,
+        PrevPage,
+        FirstPage,
+        LastPage,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
+        FitWidthAction,
+        FitPageAction,
+        ToggleFullscreen,
+        ToggleFocusMode,
+        CloseTab,
+        NextTab,
+        PrevTab,
+        ToggleRail,
+        ToggleNight,
+        ToggleBookmark,
+        GoBack,
+        RailUp,
+        RailDown,
+        RailActivate,
+        RailDismiss,
+        SearchOpen,
+        SearchDismiss,
+        SearchNext,
+        SearchPrev,
+        SearchBackspace,
+        SearchDelete,
+        SearchLeft,
+        SearchRight,
+        SearchHome,
+        SearchEnd,
+        SearchSelectAll,
+        SearchCopy,
+        SearchPaste,
+        CopySelection,
+        SelectAll,
+        PillBackspace,
+        PillCommit,
+        PillCancel,
+        Dismiss,
+    ]
+);
+
+/// Legacy alias kept for the canvas/search pointer arithmetic: total height
+/// of the fixed chrome above the page viewport (title bar + toolbar).
+const CHROME_TOP_H: f32 = chrome_top_h();
+/// Keyboard zoom step (and one wheel notch), as a multiplier.
+const ZOOM_STEP: f32 = 1.15;
+/// Per-pixel zoom sensitivity for precise Ctrl+wheel / trackpad gestures.
+const WHEEL_ZOOM_SENSITIVITY: f32 = 0.0022;
+/// How long zoom must stay still before new tiles are requested. The old
+/// raster is stretched under the gesture until then.
+const ZOOM_DEBOUNCE: Duration = Duration::from_millis(120);
+/// Duration of a smooth zoom transition for shortcuts, presets and fit modes.
+const ZOOM_ANIM_SECS: f32 = 0.16;
+/// Shorter zoom transition for Ctrl+wheel so continuous gestures stay attached.
+const WHEEL_ZOOM_ANIM_SECS: f32 = 0.10;
+/// Pixels covered by one wheel "line" when the platform reports lines.
+const WHEEL_LINE: f32 = 34.0;
+/// Time constant for wheel notches: a short glide that still feels attached.
+const WHEEL_TAU: f32 = 0.05;
+/// Time constant for precise (trackpad) input, which already carries momentum.
+const TRACKPAD_TAU: f32 = 0.028;
+/// Longest frame the ease integrates in one step, so a stall does not teleport.
+const MAX_FRAME_SECS: f32 = 0.05;
+/// Below this distance the ease snaps to the target and stops.
+const MIN_STEP: f32 = 0.35;
+/// Width of the scrollbar's interactive strip, in CSS pixels.
+const SCROLLBAR_HIT_W: f32 = 14.0;
+/// Thumb width at rest and while hovered or dragged.
+const SCROLLBAR_THUMB_W: f32 = 5.0;
+const SCROLLBAR_THUMB_W_ACTIVE: f32 = 8.0;
+/// Distance from the top and bottom of the viewport to the scrollbar track.
+const SCROLLBAR_INSET: f32 = 8.0;
+/// Shortest thumb, so a long document still has something to grab.
+const SCROLLBAR_MIN_THUMB: f32 = 36.0;
+/// Thumb opacity when untouched, so the bar always reads as a handle.
+const SCROLLBAR_REST_OPACITY: f32 = 0.35;
+/// Time constant of the scrollbar's hover fade, in seconds.
+const FADE_TAU: f32 = 0.055;
+const RAIL_MIN_W: f32 = theme::SIDEBAR_MIN_W;
+const RAIL_MAX_W: f32 = theme::SIDEBAR_MAX_W;
+/// Thumbnail width inside the sidebar.
+const THUMB_W: f32 = theme::THUMB_W;
+/// Space between a thumbnail and its page-number badge.
+const THUMB_LABEL_GAP: f32 = 6.0;
+/// Height reserved for the page-number badge under a thumbnail.
+const THUMB_LABEL_H: f32 = theme::THUMB_BADGE_H;
+/// Vertical gap between sidebar entries.
+const RAIL_GAP: f32 = 12.0;
+/// Padding at the top and bottom of the sidebar list.
+const RAIL_TOP: f32 = 12.0;
+const RAIL_BOTTOM: f32 = 20.0;
+/// Height of a search-result card in the sidebar (meta line + two snippet
+/// lines with comfortable padding).
+const SEARCH_ROW_H: f32 = 56.0;
+const OUTLINE_ROW_H: f32 = 28.0;
+/// Height of a bookmark row in the sidebar.
+const BOOKMARK_ROW_H: f32 = 28.0;
+/// Width of the invisible strip that resizes the sidebar.
+const RESIZE_HANDLE_W: f32 = 8.0;
+/// Below this window width the secondary toolbar controls collapse so the
+/// document keeps its breathing room.
+const TOOLBAR_COMPACT_W: f32 = 1160.0;
+/// Below this window width the zoom percentage field and fit buttons hide.
+const TOOLBAR_MINIMAL_W: f32 = 880.0;
+/// Base pixel caches are bounded independently of the GPU image cache.
+const BASE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const IMAGE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// Distance from the viewport edge where a selection drag starts auto-scroll.
+const AUTO_SCROLL_EDGE: f32 = 44.0;
+const AUTO_SCROLL_SPEED: f32 = 900.0;
+
+/// A text caret on a page, as an inclusive cell index into `PageText`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct DocPos {
+    page: usize,
+    cell: u32,
+}
+
+/// A text selection that may span pages. `anchor` is where the drag started,
+/// `focus` where it is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Selection {
+    anchor: DocPos,
+    focus: DocPos,
+}
+
+impl Selection {
+    fn is_empty(self) -> bool {
+        self.anchor == self.focus
+    }
+
+    /// Start (earlier) and end (later) positions in document order.
+    fn ordered(self) -> (DocPos, DocPos) {
+        if (self.anchor.page, self.anchor.cell) <= (self.focus.page, self.focus.cell) {
+            (self.anchor, self.focus)
+        } else {
+            (self.focus, self.anchor)
+        }
+    }
+}
+
+/// Inclusive cell range on one page covered by a selection, if any.
+fn selection_range_on_page(selection: Selection, page: usize, cell_count: usize) -> Option<(u32, u32)> {
+    if cell_count == 0 || selection.is_empty() {
+        return None;
+    }
+    let last = (cell_count - 1) as u32;
+    let (a, b) = selection.ordered();
+    if page < a.page || page > b.page {
+        return None;
+    }
+    if a.page == b.page {
+        let start = a.cell.min(last);
+        let end = b.cell.min(last);
+        return (start != end).then_some((start.min(end), start.max(end)));
+    }
+    if page == a.page {
+        let start = a.cell.min(last);
+        Some((start, last))
+    } else if page == b.page {
+        let end = b.cell.min(last);
+        Some((0, end))
+    } else {
+        Some((0, last))
+    }
+}
+
+/// One search match on one page, as an inclusive cell range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SearchHit {
+    page: usize,
+    start: u32,
+    end: u32,
+}
+
+/// Search bar state. `hits` always belongs to `tab_id` and the scanned
+/// query/options pair; `scanned` records which pages have already been folded
+/// in, so results and progress grow as background extraction finishes.
+#[derive(Default)]
+struct SearchState {
+    open: bool,
+    query: String,
+    /// Caret position in bytes, always on a character boundary.
+    caret: usize,
+    select_all: bool,
+    options: SearchOptions,
+    hits: Vec<SearchHit>,
+    current: Option<usize>,
+    tab_id: u64,
+    scanned_query: String,
+    scanned_options: SearchOptions,
+    scanned: HashSet<usize>,
+}
+
+/// Sidebar modes shown beneath the sidebar header.
+/// (`Search` is reached from search; the mode switcher exposes the rest.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SidebarTab {
+    #[default]
+    Pages,
+    Search,
+    Outline,
+    Bookmarks,
+}
+
+impl SidebarTab {
+    const SWITCHABLE: [SidebarTab; 3] = [Self::Pages, Self::Outline, Self::Bookmarks];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pages => "Pages",
+            Self::Search => "Search",
+            Self::Outline => "Outline",
+            Self::Bookmarks => "Bookmarks",
+        }
+    }
+
+    fn from_mode(mode: SidebarMode) -> Self {
+        match mode {
+            SidebarMode::Pages => Self::Pages,
+            SidebarMode::Outline => Self::Outline,
+            SidebarMode::Bookmarks => Self::Bookmarks,
+            SidebarMode::Search => Self::Pages,
+        }
+    }
+
+    fn to_mode(self) -> SidebarMode {
+        match self {
+            Self::Pages => SidebarMode::Pages,
+            Self::Outline => SidebarMode::Outline,
+            Self::Bookmarks => SidebarMode::Bookmarks,
+            Self::Search => SidebarMode::Search,
+        }
+    }
+}
+
+struct CacheEntry<V> {
+    value: V,
+    bytes: usize,
+    used: u64,
+}
+
+/// In-flight animated zoom. `scale` is the visual scale for the current frame;
+/// the anchor is a normalised page point held at a canvas point that glides
+/// from `from_*` to `to_*` (fixed for pointer zoom, moving to the centre for a
+/// fit-page transition).
+struct ZoomAnim {
+    from: f32,
+    to: f32,
+    scale: f32,
+    started: Instant,
+    duration: f32,
+    anchor_page: usize,
+    anchor_fx: f32,
+    anchor_fy: f32,
+    from_x: f32,
+    from_y: f32,
+    to_x: f32,
+    to_y: f32,
+}
+
+impl ZoomAnim {
+    fn apply_eased(&mut self, eased: f32) {
+        self.scale = if self.from > 0.0 && self.to > 0.0 {
+            self.from * (self.to / self.from).powf(eased)
+        } else {
+            self.from + (self.to - self.from) * eased
+        };
+    }
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+/// One open document. Every tab keeps its own page theme, zoom, position,
+/// worker pool and caches, so switching documents never re-renders what is
+/// already cached.
+struct Tab {
+    /// Stable handle for background results, which outlive tab indices.
+    id: u64,
+    doc: Arc<Document>,
+    /// Page sizes cached once for layout.
+    sizes: Vec<(f32, f32)>,
+    mode: ReadingMode,
+    pool: TilePool,
+    generation: u64,
+    wanted: HashSet<(RenderKind, ReadingMode)>,
+    in_flight: HashSet<(RenderKind, ReadingMode)>,
+    failed: HashSet<(RenderKind, ReadingMode)>,
+    bases: HashMap<RenderKind, CacheEntry<Arc<TileBase>>>,
+    base_bytes: usize,
+    images: HashMap<(RenderKind, ReadingMode), CacheEntry<Arc<RenderImage>>>,
+    image_bytes: usize,
+    clock: u64,
+    /// GPU textures evicted from the cache, drained in `render` with
+    /// `Window::drop_image`.
+    pending_drop: Vec<Arc<RenderImage>>,
+    /// Extracted text per page, requested lazily for visible pages and, while
+    /// searching, for every page.
+    texts: HashMap<usize, Arc<PageText>>,
+    text_failed: HashSet<usize>,
+    text_in_flight: Option<usize>,
+    selection: Option<Selection>,
+    /// Scroll positions to return to from internal link / outline jumps.
+    back_stack: Vec<(usize, f32)>,
+    zoom_mode: ZoomMode,
+    /// Effective scale, in CSS pixels per PDF point. In fit modes this is
+    /// refreshed from layout so it is always safe to display or save.
+    zoom: f32,
+    /// Page under the viewport centre.
+    page: usize,
+    /// Widest and tallest page in PDF points.
+    widest: f32,
+    tallest: f32,
+    pending_restore: Option<usize>,
+    /// Scroll offset in content CSS pixels.
+    offset: f32,
+    target: f32,
+    offset_x: f32,
+    target_x: f32,
+    content_height: f32,
+    view_height: f32,
+    /// Effective CSS scale and DPR the tile cache is currently rendering for.
+    tile_scale: f32,
+    tile_dpr: u16,
+    zoom_deadline: Option<Instant>,
+    /// Active eased zoom transition; while present, layouts use its visual
+    /// scale and tile rasterization waits for the transition to settle.
+    zoom_anim: Option<ZoomAnim>,
+    /// Last layout used, to anchor reading position across resize/reflow.
+    live_layout: Option<PageLayout>,
+}
+
+impl Tab {
+    fn new(id: u64, doc: Document) -> Self {
+        let mut sizes = Vec::with_capacity(doc.page_count());
+        let mut widest = 0.0_f32;
+        let mut tallest = 0.0_f32;
+        for index in 0..doc.page_count() {
+            let size = doc.page_size(index).unwrap_or((612.0, 792.0));
+            widest = widest.max(size.0);
+            tallest = tallest.max(size.1);
+            sizes.push(size);
+        }
+        Self {
+            id,
+            doc: Arc::new(doc),
+            sizes,
+            mode: ReadingMode::Normal,
+            pool: TilePool::new(default_worker_count()),
+            generation: 0,
+            wanted: HashSet::new(),
+            in_flight: HashSet::new(),
+            failed: HashSet::new(),
+            bases: HashMap::new(),
+            base_bytes: 0,
+            images: HashMap::new(),
+            image_bytes: 0,
+            clock: 0,
+            pending_drop: Vec::new(),
+            texts: HashMap::new(),
+            text_failed: HashSet::new(),
+            text_in_flight: None,
+            selection: None,
+            back_stack: Vec::new(),
+            zoom_mode: ZoomMode::FitWidth,
+            zoom: 1.0,
+            page: 0,
+            widest,
+            tallest,
+            pending_restore: None,
+            offset: 0.0,
+            target: 0.0,
+            offset_x: 0.0,
+            target_x: 0.0,
+            content_height: 0.0,
+            view_height: 0.0,
+            tile_scale: 0.0,
+            tile_dpr: 0,
+            zoom_deadline: None,
+            zoom_anim: None,
+            live_layout: None,
+        }
+    }
+
+    fn max_offset(&self) -> f32 {
+        (self.content_height - self.view_height).max(0.0)
+    }
+
+    fn jump_to(&mut self, offset: f32) {
+        self.target = offset.clamp(0.0, self.max_offset());
+    }
+
+    /// Scale the current zoom mode resolves to at this viewport size.
+    fn target_scale(&self, viewport_w: f32, viewport_h: f32) -> f32 {
+        fit_scale(
+            self.zoom_mode,
+            self.zoom,
+            self.widest,
+            self.tallest,
+            viewport_w,
+            viewport_h,
+        )
+    }
+
+    fn target_layout(&self, viewport_w: f32, viewport_h: f32) -> PageLayout {
+        let scale = self.target_scale(viewport_w, viewport_h);
+        PageLayout::compute(&self.sizes, scale, viewport_w, viewport_h)
+    }
+
+    /// Layout for the frame being drawn: the animated visual scale while a
+    /// zoom transition runs, otherwise the mode's target scale.
+    fn compute_layout(&self, viewport_w: f32, viewport_h: f32) -> PageLayout {
+        let scale = self
+            .zoom_anim
+            .as_ref()
+            .map(|anim| anim.scale)
+            .unwrap_or_else(|| self.target_scale(viewport_w, viewport_h));
+        PageLayout::compute(&self.sizes, scale, viewport_w, viewport_h)
+    }
+
+    /// Drop queued jobs and in-flight bookkeeping for a fresh tile view.
+    fn invalidate_queue(&mut self) {
+        let (generation, dropped) = self.pool.new_generation();
+        self.generation = generation;
+        self.failed.clear();
+        for identity in dropped {
+            self.in_flight.remove(&identity);
+        }
+        self.wanted.clear();
+    }
+
+    fn touch_base(&mut self, kind: RenderKind) -> Option<Arc<TileBase>> {
+        self.clock = self.clock.wrapping_add(1);
+        let clock = self.clock;
+        let entry = self.bases.get_mut(&kind)?;
+        entry.used = clock;
+        Some(entry.value.clone())
+    }
+
+    fn insert_base(&mut self, kind: RenderKind, base: Arc<TileBase>) {
+        if let Some(old) = self.bases.remove(&kind) {
+            self.base_bytes = self.base_bytes.saturating_sub(old.bytes);
+        }
+        let bytes = base.byte_len();
+        self.clock = self.clock.wrapping_add(1);
+        self.bases.insert(
+            kind,
+            CacheEntry {
+                value: base,
+                bytes,
+                used: self.clock,
+            },
+        );
+        self.base_bytes += bytes;
+        while self.base_bytes > BASE_CACHE_BYTES && self.bases.len() > 1 {
+            let Some(oldest) = self
+                .bases
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| *key)
+            else {
+                break;
+            };
+            if let Some(entry) = self.bases.remove(&oldest) {
+                self.base_bytes = self.base_bytes.saturating_sub(entry.bytes);
+            }
+        }
+    }
+
+    fn touch_image(&mut self, kind: RenderKind, mode: ReadingMode) -> Option<Arc<RenderImage>> {
+        self.clock = self.clock.wrapping_add(1);
+        let clock = self.clock;
+        let entry = self.images.get_mut(&(kind, mode))?;
+        entry.used = clock;
+        Some(entry.value.clone())
+    }
+
+    fn has_image(&self, kind: RenderKind, mode: ReadingMode) -> bool {
+        self.images.contains_key(&(kind, mode))
+    }
+
+    fn image_byte_len(&self, kind: RenderKind) -> usize {
+        match kind {
+            RenderKind::Tile(key) => {
+                let (pw, ph) = self
+                    .doc
+                    .page_size(key.page as usize)
+                    .unwrap_or((612.0, 792.0));
+                let out_scale = key.out_scale();
+                let full_w = (pw * out_scale).ceil().max(1.0) as u32;
+                let full_h = (ph * out_scale).ceil().max(1.0) as u32;
+                let x0 = u32::from(key.tile.0) * TILE_SIZE;
+                let y0 = u32::from(key.tile.1) * TILE_SIZE;
+                let width = full_w.saturating_sub(x0).min(TILE_SIZE);
+                let height = full_h.saturating_sub(y0).min(TILE_SIZE);
+                (width as usize) * (height as usize) * 4
+            }
+            RenderKind::Thumb(key) => {
+                let (pw, ph) = self
+                    .doc
+                    .page_size(key.page as usize)
+                    .unwrap_or((612.0, 792.0));
+                let height = if pw > 0.0 {
+                    (ph * f32::from(key.width_px) / pw).ceil().max(1.0) as usize
+                } else {
+                    1
+                };
+                usize::from(key.width_px) * height * 4
+            }
+        }
+    }
+
+    fn insert_image(
+        &mut self,
+        kind: RenderKind,
+        mode: ReadingMode,
+        image: Arc<RenderImage>,
+        bytes: usize,
+    ) {
+        let key = (kind, mode);
+        if let Some(old) = self.images.remove(&key) {
+            self.image_bytes = self.image_bytes.saturating_sub(old.bytes);
+            self.pending_drop.push(old.value);
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.images.insert(
+            key,
+            CacheEntry {
+                value: image,
+                bytes,
+                used: self.clock,
+            },
+        );
+        self.image_bytes += bytes;
+        while self.image_bytes > IMAGE_CACHE_BYTES && self.images.len() > 1 {
+            let Some(oldest) = self
+                .images
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| *key)
+            else {
+                break;
+            };
+            if let Some(entry) = self.images.remove(&oldest) {
+                self.image_bytes = self.image_bytes.saturating_sub(entry.bytes);
+                self.pending_drop.push(entry.value);
+            }
+        }
+    }
+
+    /// Install the wanted set and queue whatever is missing, highest priority
+    /// first. Cached bases are handed to workers so mode swaps never rasterize
+    /// a page twice.
+    fn apply_wanted(
+        &mut self,
+        wanted: HashSet<(RenderKind, ReadingMode)>,
+        requests: Vec<(u8, RenderKind, ReadingMode)>,
+    ) {
+        let dropped = self.pool.set_wanted(wanted);
+        for identity in dropped {
+            self.in_flight.remove(&identity);
+        }
+        let generation = self.generation;
+        for (priority, kind, mode) in requests {
+            let identity = (kind, mode);
+            if self.in_flight.contains(&identity) {
+                continue;
+            }
+            let base = self.touch_base(kind);
+            let request = RenderRequest {
+                kind,
+                doc: self.doc.clone(),
+                base,
+                mode,
+            };
+            if self.pool.enqueue(priority, request, generation) {
+                self.in_flight.insert(identity);
+            }
+        }
+    }
+
+    /// Nearest cached tile scale for the same page and mode, excluding
+    /// `target_out_micros`. The whole previous raster at that scale is drawn
+    /// beneath exact-scale tiles while the new grid renders, so fallback
+    /// coverage never depends on tile indices lining up across scales.
+    fn fallback_tile_scale(
+        &self,
+        page: usize,
+        target_out_micros: u32,
+        mode: ReadingMode,
+    ) -> Option<u32> {
+        let mut best: Option<(u32, u32)> = None;
+        for (kind, image_mode) in self.images.keys() {
+            if *image_mode != mode {
+                continue;
+            }
+            let RenderKind::Tile(key) = kind else {
+                continue;
+            };
+            if key.page as usize != page || key.out_scale_micros == target_out_micros {
+                continue;
+            }
+            let diff = key.out_scale_micros.abs_diff(target_out_micros);
+            if best.is_none_or(|(other, _)| diff < other) {
+                best = Some((diff, key.out_scale_micros));
+            }
+        }
+        best.map(|(_, micros)| micros)
+    }
+}
+
+struct ScrollMetrics {
+    track_y: f32,
+    track_h: f32,
+    thumb_y: f32,
+    thumb_h: f32,
+}
+
+#[derive(Default)]
+struct Scrollbar {
+    grab: Option<f32>,
+    hovered: bool,
+    lit: f32,
+}
+
+/// Vertical metrics for the sidebar's thumbnail list.
+struct RailLayout {
+    tops: Vec<f32>,
+    heights: Vec<f32>,
+    total: f32,
+}
+
+fn rail_layout(tab: &Tab) -> RailLayout {
+    let count = tab.doc.page_count();
+    let mut tops = Vec::with_capacity(count);
+    let mut heights = Vec::with_capacity(count);
+    let mut cursor = RAIL_TOP;
+    for (index, &(width, height)) in tab.sizes.iter().enumerate() {
+        let _ = index;
+        let thumb_h = if width > 0.0 {
+            height * (THUMB_W / width)
+        } else {
+            THUMB_W
+        };
+        let item_h = thumb_h + THUMB_LABEL_GAP + THUMB_LABEL_H;
+        tops.push(cursor);
+        heights.push(item_h);
+        cursor += item_h + RAIL_GAP;
+    }
+    let total = (cursor - RAIL_GAP + RAIL_BOTTOM).max(0.0);
+    RailLayout {
+        tops,
+        heights,
+        total,
+    }
+}
+
+pub struct ReaderView {
+    focus_handle: FocusHandle,
+    tabs: Vec<Tab>,
+    active: usize,
+    next_id: u64,
+    scrollbar: Scrollbar,
+    rail_open: bool,
+    sidebar_tab: SidebarTab,
+    rail_width: f32,
+    resizing_rail: Option<(f32, f32)>,
+    rail_selection: Option<usize>,
+    rail_focus: FocusHandle,
+    rail_offset: f32,
+    rail_target: f32,
+    rail_scrolling: bool,
+    rail_content: f32,
+    rail_view: f32,
+    rail_page: Option<usize>,
+    scrolling: bool,
+    scroll_tau: f32,
+    last_tick: Option<Instant>,
+    /// Zoom preset / fit dropdown in the toolbar.
+    zoom_menu: bool,
+    /// Overflow ("…") menu in the toolbar, holding secondary actions.
+    overflow_menu: bool,
+    /// Presentation fullscreen: window covers the display and every band of
+    /// chrome (title bar, toolbar, sidebar, status bar) is hidden so only the
+    /// document remains. Toggled with F11 / the fullscreen controls and exited
+    /// with Esc.
+    fullscreen: bool,
+    /// Distraction-free focus view: still a normal window (title bar and
+    /// window controls remain), but the toolbar, sidebar, status bar and
+    /// scrollbar are hidden so the page gets the rest of the window. Toggled
+    /// with Ctrl+Shift+F / the toolbar button / More menu, exited with Esc.
+    focus_mode: bool,
+    /// Editable zoom percentage field in the toolbar.
+    zoom_edit: Option<String>,
+    /// True while the zoom field still holds its pre-filled percentage; the
+    /// first edit replaces it (select-all semantics).
+    zoom_fresh: bool,
+    zoom_focus: FocusHandle,
+    pill_edit: Option<String>,
+    /// True while the page field still holds its pre-filled value; the first
+    /// edit replaces it (select-all semantics).
+    pill_fresh: bool,
+    pill_focus: FocusHandle,
+    external_link: Option<String>,
+    /// User bookmarks for the active document (loaded from `Bookmarks`).
+    bookmarks: Vec<Bookmark>,
+    last_saved: Option<SavedState>,
+    error: Option<SharedString>,
+    search: SearchState,
+    search_focus: FocusHandle,
+    selecting: bool,
+    drag_pointer: Option<(f32, f32)>,
+    hover_link: Option<(usize, usize)>,
+    hover_cursor: CursorStyle,
+    hovered_tab: Option<usize>,
+    tab_scroll: ScrollHandle,
+    /// Last measured page-viewport size (window minus chrome and sidebar).
+    viewport_w: f32,
+    viewport_h: f32,
+    /// GPU textures evicted on tab close, drained with `drop_image`.
+    gpu_drops: Vec<Arc<RenderImage>>,
+    reduce_motion: bool,
+}
+
+impl ReaderView {
+    pub fn new(cx: &mut Context<Self>, initial_paths: Vec<PathBuf>) -> Self {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-o", OpenDocument, Some("Rpdf")),
+            KeyBinding::new("ctrl-t", OpenDocument, Some("Rpdf")),
+            KeyBinding::new("ctrl-w", CloseTab, Some("Rpdf")),
+            KeyBinding::new("ctrl-tab", NextTab, Some("Rpdf")),
+            KeyBinding::new("ctrl-shift-tab", PrevTab, Some("Rpdf")),
+            KeyBinding::new("right", NextPage, Some("Rpdf")),
+            KeyBinding::new("down", NextPage, Some("Rpdf")),
+            KeyBinding::new("left", PrevPage, Some("Rpdf")),
+            KeyBinding::new("up", PrevPage, Some("Rpdf")),
+            KeyBinding::new("pagedown", NextPage, Some("Rpdf")),
+            KeyBinding::new("pageup", PrevPage, Some("Rpdf")),
+            KeyBinding::new("home", FirstPage, Some("Rpdf")),
+            KeyBinding::new("end", LastPage, Some("Rpdf")),
+            KeyBinding::new("ctrl-=", ZoomIn, Some("Rpdf")),
+            KeyBinding::new("ctrl-+", ZoomIn, Some("Rpdf")),
+            KeyBinding::new("ctrl-shift-=", ZoomIn, Some("Rpdf")),
+            KeyBinding::new("ctrl--", ZoomOut, Some("Rpdf")),
+            KeyBinding::new("ctrl-0", ResetZoom, Some("Rpdf")),
+            KeyBinding::new("ctrl-b", ToggleRail, Some("Rpdf")),
+            KeyBinding::new("ctrl-shift-d", ToggleNight, Some("Rpdf")),
+            KeyBinding::new("ctrl-shift-f", ToggleFocusMode, Some("Rpdf")),
+            KeyBinding::new("ctrl-d", ToggleBookmark, Some("Rpdf")),
+            KeyBinding::new("alt-left", GoBack, Some("Rpdf")),
+            KeyBinding::new("f11", ToggleFullscreen, Some("Rpdf")),
+            KeyBinding::new("ctrl-f", SearchOpen, Some("Rpdf")),
+            KeyBinding::new("ctrl-c", CopySelection, Some("Rpdf")),
+            KeyBinding::new("ctrl-a", SelectAll, Some("Rpdf")),
+            KeyBinding::new("escape", Dismiss, Some("Rpdf")),
+            KeyBinding::new("up", RailUp, Some("Rail")),
+            KeyBinding::new("down", RailDown, Some("Rail")),
+            KeyBinding::new("enter", RailActivate, Some("Rail")),
+            KeyBinding::new("escape", RailDismiss, Some("Rail")),
+            KeyBinding::new("escape", SearchDismiss, Some("Search")),
+            KeyBinding::new("enter", SearchNext, Some("Search")),
+            KeyBinding::new("shift-enter", SearchPrev, Some("Search")),
+            KeyBinding::new("up", SearchPrev, Some("Search")),
+            KeyBinding::new("down", SearchNext, Some("Search")),
+            KeyBinding::new("left", SearchLeft, Some("Search")),
+            KeyBinding::new("right", SearchRight, Some("Search")),
+            KeyBinding::new("home", SearchHome, Some("Search")),
+            KeyBinding::new("end", SearchEnd, Some("Search")),
+            KeyBinding::new("backspace", SearchBackspace, Some("Search")),
+            KeyBinding::new("delete", SearchDelete, Some("Search")),
+            KeyBinding::new("ctrl-a", SearchSelectAll, Some("Search")),
+            KeyBinding::new("ctrl-c", SearchCopy, Some("Search")),
+            KeyBinding::new("ctrl-v", SearchPaste, Some("Search")),
+            KeyBinding::new("backspace", PillBackspace, Some("Pill")),
+            KeyBinding::new("enter", PillCommit, Some("Pill")),
+            KeyBinding::new("escape", PillCancel, Some("Pill")),
+        ]);
+
+        let saved = state::load();
+        let mut this = Self {
+            focus_handle: cx.focus_handle(),
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 0,
+            scrollbar: Scrollbar::default(),
+            rail_open: saved.rail,
+            sidebar_tab: SidebarTab::from_mode(saved.sidebar_mode),
+            rail_width: saved
+                .sidebar_width
+                .clamp(RAIL_MIN_W, RAIL_MAX_W),
+            resizing_rail: None,
+            rail_selection: None,
+            rail_focus: cx.focus_handle(),
+            rail_offset: 0.0,
+            rail_target: 0.0,
+            rail_scrolling: false,
+            rail_content: 0.0,
+            rail_view: 0.0,
+            rail_page: None,
+            scrolling: false,
+            scroll_tau: WHEEL_TAU,
+            last_tick: None,
+            zoom_menu: false,
+            overflow_menu: false,
+            fullscreen: false,
+            focus_mode: false,
+            zoom_edit: None,
+            zoom_fresh: false,
+            zoom_focus: cx.focus_handle(),
+            pill_edit: None,
+            pill_fresh: false,
+            pill_focus: cx.focus_handle(),
+            external_link: None,
+            bookmarks: saved.bookmarks.clone(),
+            last_saved: None,
+            error: None,
+            search: SearchState::default(),
+            search_focus: cx.focus_handle(),
+            selecting: false,
+            drag_pointer: None,
+            hover_link: None,
+            hover_cursor: CursorStyle::Arrow,
+            hovered_tab: None,
+            tab_scroll: ScrollHandle::new(),
+            viewport_w: 0.0,
+            viewport_h: 0.0,
+            gpu_drops: Vec::new(),
+            reduce_motion: false,
+        };
+
+        if initial_paths.is_empty() {
+            this.restore_session(&saved, cx);
+        } else {
+            for path in initial_paths {
+                this.load(path, cx);
+            }
+        }
+        if this.tabs.is_empty() {
+            this.rail_open = false;
+        }
+        this.persist_state();
+
+        cx.on_app_quit(|this, _cx| {
+            this.persist_state();
+            async {}
+        })
+        .detach();
+
+        this
+    }
+
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus_handle
+    }
+
+    /// Whether the sidebar occupies layout space and is painted. Hidden in
+    /// both fullscreen presentation mode and windowed focus mode.
+    pub(super) fn rail_visible(&self) -> bool {
+        self.rail_open && !self.fullscreen && !self.focus_mode
+    }
+
+    /// Fixed chrome height above the canvas in window coordinates. Zero in
+    /// fullscreen presentation mode (all chrome hidden) and just the title bar
+    /// in focus mode (toolbar hidden).
+    pub(super) fn chrome_top(&self) -> f32 {
+        if self.fullscreen {
+            0.0
+        } else if self.focus_mode {
+            theme::TITLEBAR_H
+        } else {
+            CHROME_TOP_H
+        }
+    }
+
+    /// Page viewport size: the window minus chrome and sidebar, the whole
+    /// window in fullscreen, or window minus the title bar in focus mode.
+    /// Single definition for fit/zoom/hit-testing.
+    pub(super) fn canvas_size(&self, window: &Window) -> (f32, f32) {
+        let size = window.bounds().size;
+        page_viewport(
+            size.width.as_f32(),
+            size.height.as_f32(),
+            self.rail_open,
+            self.rail_width,
+            self.fullscreen,
+            self.focus_mode,
+        )
+    }
+
+    fn spawn_pump(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else {
+            return;
+        };
+        let rx = tab.pool.results();
+        cx.spawn(async move |this, cx| {
+            while let Ok(result) = rx.recv().await {
+                let alive = this
+                    .update(cx, |this, cx| this.handle_render_result(tab_id, result, cx))
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn handle_render_result(
+        &mut self,
+        tab_id: u64,
+        result: RenderResult,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(position) = self.tabs.iter().position(|tab| tab.id == tab_id) else {
+            // The tab is gone; drop the texture on its next frame if any.
+            if let Some(image) = result.image {
+                self.gpu_drops.push(image);
+            }
+            return false;
+        };
+        let active = self.active == position;
+        let tab = &mut self.tabs[position];
+        tab.in_flight.remove(&(result.kind, result.mode));
+        match result.error {
+            Some(error) => {
+                tab.failed.insert((result.kind, result.mode));
+                if active {
+                    self.error = Some(error.into());
+                }
+            }
+            None => {
+                let mut base_bytes = 0usize;
+                if let Some(base) = result.base {
+                    base_bytes = base.byte_len();
+                    tab.insert_base(result.kind, base);
+                }
+                if let Some(image) = result.image {
+                    let bytes = tab.image_byte_len(result.kind).max(base_bytes);
+                    tab.insert_image(result.kind, result.mode, image, bytes);
+                }
+                if active && self.error.is_some() {
+                    self.error = None;
+                }
+            }
+        }
+        if active {
+            cx.notify();
+        }
+        true
+    }
+
+    fn snapshot_state(&self) -> SavedState {
+        let chrome = SavedState {
+            sidebar_width: self.rail_width,
+            sidebar_mode: self.sidebar_tab.to_mode(),
+            bookmarks: self.bookmarks.clone(),
+            ..SavedState::default()
+        };
+        let Some(tab) = self.tabs.get(self.active) else {
+            return SavedState {
+                rail: self.rail_open,
+                ..chrome
+            };
+        };
+        let count = tab.doc.page_count();
+        let page = if count == 0 {
+            1
+        } else {
+            (tab.page + 1).min(count)
+        };
+        let mode = tab.mode;
+        SavedState {
+            path: Some(tab.doc.path().to_string_lossy().into_owned()),
+            page,
+            zoom: tab.zoom,
+            night: mode == ReadingMode::Dark,
+            rail: self.rail_open,
+            fit: tab.zoom_mode.fit(),
+            mode: (mode != ReadingMode::Normal).then_some(mode),
+            sidebar_width: chrome.sidebar_width,
+            sidebar_mode: chrome.sidebar_mode,
+            bookmarks: chrome.bookmarks,
+        }
+    }
+
+    /// Bookmarks belonging to the active document, in page order.
+    fn active_bookmarks(&self) -> Vec<Bookmark> {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return Vec::new();
+        };
+        let path = tab.doc.path().to_string_lossy().into_owned();
+        let mut mine: Vec<Bookmark> = self
+            .bookmarks
+            .iter()
+            .filter(|b| b.path == path)
+            .cloned()
+            .collect();
+        mine.sort_by_key(|b| b.page);
+        mine
+    }
+
+    fn is_bookmarked(&self, page_zero_based: usize) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        let path = tab.doc.path().to_string_lossy().into_owned();
+        let page = page_zero_based + 1;
+        self.bookmarks
+            .iter()
+            .any(|b| b.path == path && b.page == page)
+    }
+
+    /// Toggle a bookmark on the current page of the active document.
+    fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let path = tab.doc.path().to_string_lossy().into_owned();
+        let page = (tab.page + 1).min(tab.doc.page_count().max(1));
+        if let Some(at) = self
+            .bookmarks
+            .iter()
+            .position(|b| b.path == path && b.page == page)
+        {
+            self.bookmarks.remove(at);
+        } else {
+            self.bookmarks.push(Bookmark { path, page });
+            self.bookmarks.sort_by_key(|b| b.page);
+        }
+        self.persist_state();
+        cx.notify();
+    }
+
+    fn persist_state(&mut self) {
+        let snapshot = self.snapshot_state();
+        if self.last_saved.as_ref() == Some(&snapshot) {
+            return;
+        }
+        if let Err(err) = state::save(&snapshot) {
+            eprintln!("rpdf: could not save reader state: {err:#}");
+        }
+        self.last_saved = Some(snapshot);
+    }
+
+    fn restore_session(&mut self, saved: &SavedState, cx: &mut Context<Self>) {
+        let Some(path) = saved.path_buf() else {
+            return;
+        };
+        let Ok(doc) = Document::open(&path) else {
+            return;
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut tab = Tab::new(id, doc);
+        tab.mode = saved.reading_mode();
+        tab.zoom_mode = ZoomMode::from_fit(saved.fit);
+        tab.zoom = if saved.zoom.is_finite() {
+            saved.zoom.clamp(MIN_SCALE, MAX_SCALE)
+        } else {
+            1.0
+        };
+        let count = tab.doc.page_count();
+        let page = saved.page.saturating_sub(1).min(count.saturating_sub(1));
+        tab.page = page;
+        tab.pending_restore = Some(page);
+        self.tabs.push(tab);
+        self.spawn_pump(id, cx);
+        self.active = 0;
+        self.rail_selection = (count > 0).then_some(page);
+        self.error = None;
+        cx.notify();
+    }
+
+    fn pick_file(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open a PDF".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            this.update(cx, |this, cx| this.load(path, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(index) = self.tabs.iter().position(|tab| tab.doc.path() == path) {
+            self.select_tab(index, cx);
+            return;
+        }
+        match Document::open(&path) {
+            Ok(doc) => {
+                let id = self.next_id;
+                self.next_id += 1;
+                self.tabs.push(Tab::new(id, doc));
+                self.spawn_pump(id, cx);
+                self.active = self.tabs.len() - 1;
+                self.error = None;
+            }
+            Err(err) => self.error = Some(format!("{err:#}").into()),
+        }
+        self.search_refresh_for_active(true, cx);
+        self.persist_state();
+        cx.notify();
+    }
+
+    fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if let Some(previous) = self.tabs.get_mut(self.active) {
+            let dropped = previous.pool.set_wanted(HashSet::new());
+            for identity in dropped {
+                previous.in_flight.remove(&identity);
+            }
+        }
+        self.active = index;
+        let tab = &mut self.tabs[index];
+        tab.offset = tab.target;
+        tab.offset_x = tab.target_x;
+        let page = tab.page;
+        self.rail_page = None;
+        self.rail_selection = Some(page);
+        self.rail_offset = 0.0;
+        self.rail_target = 0.0;
+        self.rail_scrolling = false;
+        self.selecting = false;
+        self.drag_pointer = None;
+        self.hover_link = None;
+        self.hover_cursor = CursorStyle::Arrow;
+        self.pill_edit = None;
+        self.pill_fresh = false;
+        self.zoom_edit = None;
+        self.zoom_fresh = false;
+        self.zoom_menu = false;
+        self.overflow_menu = false;
+        self.search_refresh_for_active(true, cx);
+        self.persist_state();
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let mut removed = self.tabs.remove(index);
+        for image in removed.pending_drop.drain(..) {
+            self.gpu_drops.push(image);
+        }
+        for (_, entry) in removed.images.drain() {
+            self.gpu_drops.push(entry.value);
+        }
+        if self.tabs.is_empty() {
+            self.active = 0;
+            self.rail_open = false;
+            self.rail_selection = None;
+            self.rail_page = None;
+            self.reset_search();
+        } else if self.active > index || self.active == self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+            self.rail_page = None;
+        }
+        self.selecting = false;
+        self.drag_pointer = None;
+        self.hover_link = None;
+        self.search_refresh_for_active(true, cx);
+        self.persist_state();
+        cx.notify();
+    }
+
+    fn cycle_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let count = self.tabs.len();
+        if count < 2 {
+            return;
+        }
+        let next = (self.active as isize + delta).rem_euclid(count as isize) as usize;
+        self.select_tab(next, cx);
+    }
+
+    fn set_mode(&mut self, mode: ReadingMode, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        if tab.mode == mode {
+            return;
+        }
+        tab.mode = mode;
+        tab.invalidate_queue();
+        self.persist_state();
+        cx.notify();
+    }
+}
+
+/// Tabular figures, so a changing page count or zoom does not jitter.
+fn tabular_numerals() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
+}
+
+fn prev_char_boundary(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    if at == 0 {
+        return 0;
+    }
+    at -= 1;
+    while at > 0 && !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+fn next_char_boundary(text: &str, at: usize) -> usize {
+    let at = at.min(text.len());
+    if at >= text.len() {
+        return text.len();
+    }
+    let mut next = at + 1;
+    while next < text.len() && !text.is_char_boundary(next) {
+        next += 1;
+    }
+    next
+}
+
+fn floor_char_boundary(text: &str, at: usize) -> usize {
+    let at = at.min(text.len());
+    if text.is_char_boundary(at) {
+        at
+    } else {
+        prev_char_boundary(text, at)
+    }
+}
+
+fn union_rect(rects: &[[f32; 4]]) -> Option<[f32; 4]> {
+    let mut iter = rects.iter();
+    let first = *iter.next()?;
+    let mut out = first;
+    for rect in iter {
+        out[0] = out[0].min(rect[0]);
+        out[1] = out[1].min(rect[1]);
+        out[2] = out[2].max(rect[2]);
+        out[3] = out[3].max(rect[3]);
+    }
+    Some(out)
+}
+
+/// Scrollbar geometry for the active tab, in canvas coordinates.
+fn scrollbar_metrics(tab: &Tab) -> Option<ScrollMetrics> {
+    let view = tab.view_height;
+    let content = tab.content_height;
+    let max = content - view;
+    if max <= 1.0 || view <= 0.0 {
+        return None;
+    }
+    let track_y = SCROLLBAR_INSET;
+    let track_h = (view - SCROLLBAR_INSET * 2.0).max(1.0);
+    let thumb_h = (view * view / content).clamp(SCROLLBAR_MIN_THUMB, track_h);
+    let ratio = (tab.offset / max).clamp(0.0, 1.0);
+    Some(ScrollMetrics {
+        track_y,
+        track_h,
+        thumb_y: track_y + ratio * (track_h - thumb_h),
+        thumb_h,
+    })
+}
+
+fn scrollbar_offset(tab: &Tab, pointer_y: f32, grab: f32) -> Option<f32> {
+    let metrics = scrollbar_metrics(tab)?;
+    let travel = metrics.track_h - metrics.thumb_h;
+    if travel <= 0.0 {
+        return None;
+    }
+    let ratio = ((pointer_y - grab - metrics.track_y) / travel).clamp(0.0, 1.0);
+    Some(ratio * tab.max_offset())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::selection_range_on_page;
+    use super::{DocPos, Selection, ZoomAnim, ease_out_cubic};
+    use std::time::Instant;
+
+    #[test]
+    fn zoom_animation_eases_monotonically_with_geometric_scale() {
+        let mut anim = ZoomAnim {
+            from: 1.0,
+            to: 2.0,
+            scale: 1.0,
+            started: Instant::now(),
+            duration: 0.16,
+            anchor_page: 0,
+            anchor_fx: 0.5,
+            anchor_fy: 0.5,
+            from_x: 100.0,
+            from_y: 100.0,
+            to_x: 100.0,
+            to_y: 100.0,
+        };
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert!(ease_out_cubic(0.25) > 0.25);
+        anim.apply_eased(0.5);
+        assert!((anim.scale - 2.0_f32.sqrt()).abs() < 1e-5);
+        anim.apply_eased(1.0);
+        assert!((anim.scale - 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn selection_ranges_cover_cross_page_selections() {
+        let selection = Selection {
+            anchor: DocPos { page: 0, cell: 5 },
+            focus: DocPos { page: 2, cell: 3 },
+        };
+        assert_eq!(selection_range_on_page(selection, 0, 10), Some((5, 9)));
+        assert_eq!(selection_range_on_page(selection, 1, 4), Some((0, 3)));
+        assert_eq!(selection_range_on_page(selection, 2, 8), Some((0, 3)));
+        assert_eq!(selection_range_on_page(selection, 3, 8), None);
+        let reversed = Selection {
+            anchor: selection.focus,
+            focus: selection.anchor,
+        };
+        assert_eq!(selection_range_on_page(reversed, 0, 10), Some((5, 9)));
+        let same = Selection {
+            anchor: DocPos { page: 1, cell: 2 },
+            focus: DocPos { page: 1, cell: 2 },
+        };
+        assert_eq!(selection_range_on_page(same, 1, 5), None);
+        let within = Selection {
+            anchor: DocPos { page: 1, cell: 5 },
+            focus: DocPos { page: 1, cell: 2 },
+        };
+        assert_eq!(selection_range_on_page(within, 1, 5), Some((2, 4)));
+    }
+}

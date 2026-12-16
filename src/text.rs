@@ -27,13 +27,36 @@ pub struct TextCell {
     pub line: u32,
 }
 
+/// Search switches shown in the floating search bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOptions {
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+}
+
+/// Horizontal band of one visual line: its vertical extent and the inclusive
+/// range of cells it owns. Kept in top-to-bottom order so hit testing can
+/// binary-search it instead of scanning every cell.
+#[derive(Clone, Copy, Debug)]
+pub struct TextLine {
+    pub y0: f32,
+    pub y1: f32,
+    pub first: u32,
+    pub last: u32,
+}
+
 /// The extracted text of one page, in reading order.
 pub struct PageText {
     pub cells: Vec<TextCell>,
-    /// Lowercased, whitespace-collapsed text for searching.
+    /// Lines in reading order, for binary-search hit testing.
+    lines: Vec<TextLine>,
+    /// Folded, lowercased, whitespace-collapsed text for searching.
     hay: Vec<char>,
     /// Maps each character of `hay` back to its cell index.
     hay_map: Vec<u32>,
+    /// Folded, case-preserving text for case-sensitive searching.
+    hay_case: Vec<char>,
+    hay_case_map: Vec<u32>,
 }
 
 impl PageText {
@@ -41,25 +64,106 @@ impl PageText {
     /// query matches any whitespace run in the document, including line
     /// breaks, so a phrase can wrap across lines. Returned ranges are
     /// inclusive cell indices.
+    #[cfg(test)]
     pub fn find(&self, query: &str) -> Vec<(u32, u32)> {
-        let q = normalize_query(query);
-        if q.is_empty() || q.len() > self.hay.len() {
+        self.find_options(query, SearchOptions::default())
+    }
+
+    /// Find every occurrence of `query` under `options`. Matching folds
+    /// diacritics and ligatures (`ﬁ` -> `fi`), ignores soft hyphens and joins
+    /// hyphenated line breaks, and collapses whitespace runs to one space.
+    pub fn find_options(&self, query: &str, options: SearchOptions) -> Vec<(u32, u32)> {
+        let (hay, map) = if options.case_sensitive {
+            (&self.hay_case, &self.hay_case_map)
+        } else {
+            (&self.hay, &self.hay_map)
+        };
+        let q = normalize_query(query, options.case_sensitive);
+        if q.is_empty() || q.len() > hay.len() {
             return Vec::new();
         }
         let m = q.len();
         let mut hits = Vec::new();
         let mut i = 0;
-        while i + m <= self.hay.len() {
-            if self.hay[i..i + m] == q[..] {
-                let a = self.hay_map[i];
-                let b = self.hay_map[i + m - 1];
-                hits.push((a.min(b), a.max(b)));
+        while i + m <= hay.len() {
+            if hay[i..i + m] == q[..] {
+                let boundary_ok = if options.whole_word {
+                    let before = i > 0 && is_word_char(hay[i - 1]);
+                    let after = i + m < hay.len() && is_word_char(hay[i + m]);
+                    let head = is_word_char(q[0]);
+                    let tail = is_word_char(q[m - 1]);
+                    (!head || !before) && (!tail || !after)
+                } else {
+                    true
+                };
+                if boundary_ok {
+                    let a = map[i];
+                    let b = map[i + m - 1];
+                    hits.push((a.min(b), a.max(b)));
+                }
                 i += m.max(1);
             } else {
                 i += 1;
             }
         }
         hits
+    }
+
+    /// A one-line context snippet around an inclusive cell range, plus the
+    /// byte range inside the returned string that covers the match.
+    pub fn snippet(&self, start: u32, end: u32, context: usize) -> (String, usize, usize) {
+        let len = self.cells.len();
+        if len == 0 {
+            return (String::new(), 0, 0);
+        }
+        let last = len - 1;
+        let a = start.min(end) as usize;
+        let b = start.max(end) as usize;
+        let lo = a.saturating_sub(context);
+        let hi = (b + context).min(last);
+
+        // Collapse whitespace into single spaces while remembering the cell
+        // each character came from, so match byte offsets stay exact.
+        let mut chars: Vec<(char, u32)> = Vec::new();
+        for (index, cell) in self.cells.iter().enumerate().take(hi + 1).skip(lo) {
+            let index_u = index as u32;
+            if cell.ch == '\n' || cell.ch.is_whitespace() {
+                if !chars.is_empty() && chars.last().is_some_and(|(c, _)| *c != ' ') {
+                    chars.push((' ', index_u));
+                }
+            } else {
+                chars.push((cell.ch, index_u));
+            }
+        }
+        while chars.last().is_some_and(|(c, _)| *c == ' ') {
+            chars.pop();
+        }
+
+        let prefix = lo > 0;
+        let suffix = hi < last;
+        let mut text = String::new();
+        if prefix {
+            text.push('…');
+        }
+        let a = a as u32;
+        let b = b as u32;
+        let mut match_start = None;
+        let mut match_end = 0usize;
+        for (ch, cell) in chars {
+            if match_start.is_none() && cell >= a {
+                match_start = Some(text.len());
+            }
+            text.push(ch);
+            if cell <= b {
+                match_end = text.len();
+            }
+        }
+        if suffix {
+            text.push('…');
+        }
+        let start = match_start.unwrap_or(0).min(text.len());
+        let end = match_end.max(start).min(text.len());
+        (text, start, end)
     }
 
     /// The text covered by an inclusive cell range, with line breaks preserved
@@ -86,8 +190,88 @@ impl PageText {
     }
 
     /// Cell index under a page-space point (points, top-left origin): the
-    /// nearest line vertically, then the nearest cell horizontally.
+    /// nearest line vertically, then the nearest cell horizontally. Lines and
+    /// cells inside a line are both searched by binary search.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<u32> {
+        if self.cells.is_empty() {
+            return None;
+        }
+        if self.lines.is_empty() {
+            return self.hit_test_linear(x, y);
+        }
+        let vertical = |line: &TextLine| -> f32 {
+            if y < line.y0 {
+                line.y0 - y
+            } else if y > line.y1 {
+                y - line.y1
+            } else {
+                0.0
+            }
+        };
+        // First line whose bottom edge is below the pointer. The closest line
+        // is either that one or the one immediately above it.
+        let upper = self.lines.partition_point(|line| line.y1 < y);
+        let mut candidates = [None, None];
+        if upper < self.lines.len() {
+            candidates[0] = Some(upper);
+        }
+        if upper > 0 {
+            candidates[1] = Some(upper - 1);
+        }
+        let mut best_line: Option<(f32, usize)> = None;
+        for candidate in candidates.into_iter().flatten() {
+            let v = vertical(&self.lines[candidate]);
+            if best_line.is_none_or(|(other, _)| v < other) {
+                best_line = Some((v, candidate));
+            }
+        }
+        let (best_v, line_index) = best_line?;
+        let line = self.lines[line_index];
+        let first = line.first as usize;
+        let last = (line.last as usize).min(self.cells.len().saturating_sub(1));
+        if first > last {
+            return None;
+        }
+        // Cells inside a line are ordered left to right by their left edge.
+        // Find the first one starting at or after `x`; the nearest cell is
+        // that one or the previous one.
+        let slice = &self.cells[first..=last];
+        let at = slice.partition_point(|cell| cell.rect[0] < x);
+        let mut best: Option<(f32, u32)> = None;
+        for offset in [at.saturating_sub(1), at] {
+            let Some(cell) = slice.get(offset) else {
+                continue;
+            };
+            if cell.ch == '\n' {
+                continue;
+            }
+            let [x0, y0, x1, y1] = cell.rect;
+            let v = if y < y0 {
+                y0 - y
+            } else if y > y1 {
+                y - y1
+            } else {
+                0.0
+            };
+            if v > best_v + 0.5 {
+                continue;
+            }
+            let h = if x < x0 {
+                x0 - x
+            } else if x > x1 {
+                x - x1
+            } else {
+                0.0
+            };
+            let score = h + v * 0.25;
+            if best.is_none_or(|(other, _)| score < other) {
+                best = Some((score, (first + offset) as u32));
+            }
+        }
+        best.map(|(_, index)| index)
+    }
+
+    fn hit_test_linear(&self, x: f32, y: f32) -> Option<u32> {
         let mut best_v = f32::INFINITY;
         for cell in &self.cells {
             if cell.ch == '\n' {
@@ -101,14 +285,11 @@ impl PageText {
             } else {
                 0.0
             };
-            if v < best_v {
-                best_v = v;
-            }
+            best_v = best_v.min(v);
         }
         if !best_v.is_finite() {
             return None;
         }
-
         let mut best: Option<(f32, u32)> = None;
         for (index, cell) in self.cells.iter().enumerate() {
             if cell.ch == '\n' {
@@ -122,7 +303,6 @@ impl PageText {
             } else {
                 0.0
             };
-            // Only consider cells on the nearest line(s).
             if v > best_v + 0.5 {
                 continue;
             }
@@ -242,10 +422,127 @@ fn is_word_char(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '\'' || ch == '\u{2019}' || ch == '_'
 }
 
-fn normalize_query(query: &str) -> Vec<char> {
+/// Strip diacritics and expand ligatures, preserving case when asked.
+fn fold_push(out: &mut Vec<char>, ch: char, case_sensitive: bool) {
+    let push_lower = |out: &mut Vec<char>, c: char| {
+        if case_sensitive {
+            out.push(c);
+        } else {
+            for lower in c.to_lowercase() {
+                out.push(lower);
+            }
+        }
+    };
+    // Ligatures expand to their letter sequences.
+    match ch {
+        'ﬀ' => {
+            push_lower(out, 'f');
+            push_lower(out, 'f');
+            return;
+        }
+        'ﬁ' => {
+            push_lower(out, 'f');
+            push_lower(out, 'i');
+            return;
+        }
+        'ﬂ' => {
+            push_lower(out, 'f');
+            push_lower(out, 'l');
+            return;
+        }
+        'ﬃ' => {
+            push_lower(out, 'f');
+            push_lower(out, 'f');
+            push_lower(out, 'i');
+            return;
+        }
+        'ﬄ' => {
+            push_lower(out, 'f');
+            push_lower(out, 'f');
+            push_lower(out, 'l');
+            return;
+        }
+        'ﬅ' | 'ﬆ' => {
+            push_lower(out, 's');
+            push_lower(out, 't');
+            return;
+        }
+        'ß' => {
+            push_lower(out, 's');
+            push_lower(out, 's');
+            return;
+        }
+        _ => {}
+    }
+    if let Some(base) = strip_diacritic(ch) {
+        push_lower(out, base);
+        return;
+    }
+    push_lower(out, ch);
+}
+
+/// Map common accented Latin letters to their base letters, preserving case.
+fn strip_diacritic(ch: char) -> Option<char> {
+    let base = match ch {
+        'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' | 'Ą' | 'Ǎ' | 'Ȁ' | 'Ȃ' | 'Ạ' | 'Ả'
+        | 'Ấ' | 'Ầ' | 'Ẩ' | 'Ẫ' | 'Ậ' | 'Ắ' | 'Ằ' | 'Ẳ' | 'Ẵ' | 'Ặ' => 'A',
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ǎ' | 'ȁ' | 'ȃ' | 'ạ' | 'ả'
+        | 'ấ' | 'ầ' | 'ẩ' | 'ẫ' | 'ậ' | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' => 'a',
+        'Æ' => return None,
+        'Ç' | 'Ć' | 'Ĉ' | 'Ċ' | 'Č' => 'C',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'Ð' | 'Ď' | 'Đ' => 'D',
+        'ð' | 'ď' | 'đ' => 'd',
+        'È' | 'É' | 'Ê' | 'Ë' | 'Ē' | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' | 'Ȅ' | 'Ȇ' | 'Ẹ' | 'Ẻ' | 'Ẽ'
+        | 'Ế' | 'Ề' | 'Ể' | 'Ễ' | 'Ệ' => 'E',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'ȅ' | 'ȇ' | 'ẹ' | 'ẻ' | 'ẽ'
+        | 'ế' | 'ề' | 'ể' | 'ễ' | 'ệ' => 'e',
+        'Ĝ' | 'Ğ' | 'Ġ' | 'Ģ' => 'G',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'Ĥ' | 'Ħ' => 'H',
+        'ĥ' | 'ħ' => 'h',
+        'Ì' | 'Í' | 'Î' | 'Ï' | 'Ĩ' | 'Ī' | 'Ĭ' | 'Į' | 'İ' | 'Ǐ' | 'Ȉ' | 'Ȋ' | 'Ỉ' | 'Ị' => 'I',
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' | 'ǐ' | 'ȉ' | 'ȋ' | 'ỉ' | 'ị' => 'i',
+        'Ĵ' => 'J',
+        'ĵ' => 'j',
+        'Ķ' => 'K',
+        'ķ' => 'k',
+        'Ĺ' | 'Ļ' | 'Ľ' | 'Ŀ' | 'Ł' => 'L',
+        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => 'l',
+        'Ñ' | 'Ń' | 'Ņ' | 'Ň' => 'N',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'Ō' | 'Ŏ' | 'Ő' | 'Ǒ' | 'Ȍ' | 'Ȏ' | 'Ọ' | 'Ỏ'
+        | 'Ố' | 'Ồ' | 'Ổ' | 'Ỗ' | 'Ộ' | 'Ớ' | 'Ờ' | 'Ở' | 'Ỡ' | 'Ợ' => 'O',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ǒ' | 'ȍ' | 'ȏ' | 'ọ' | 'ỏ'
+        | 'ố' | 'ồ' | 'ổ' | 'ỗ' | 'ộ' | 'ớ' | 'ờ' | 'ở' | 'ỡ' | 'ợ' => 'o',
+        'Ŕ' | 'Ŗ' | 'Ř' => 'R',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'Ś' | 'Ŝ' | 'Ş' | 'Š' => 'S',
+        'ś' | 'ŝ' | 'ş' | 'š' => 's',
+        'Ţ' | 'Ť' | 'Ŧ' => 'T',
+        'ţ' | 'ť' | 'ŧ' => 't',
+        'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ũ' | 'Ū' | 'Ŭ' | 'Ů' | 'Ű' | 'Ų' | 'Ǔ' | 'Ȕ' | 'Ȗ' | 'Ụ'
+        | 'Ủ' | 'Ứ' | 'Ừ' | 'Ử' | 'Ữ' | 'Ự' => 'U',
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ǔ' | 'ȕ' | 'ȗ' | 'ụ'
+        | 'ủ' | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự' => 'u',
+        'Ŵ' => 'W',
+        'ŵ' => 'w',
+        'Ý' | 'Ŷ' | 'Ÿ' => 'Y',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'Ź' | 'Ż' | 'Ž' => 'Z',
+        'ź' | 'ż' | 'ž' => 'z',
+        _ => return None,
+    };
+    Some(base)
+}
+
+fn normalize_query(query: &str, case_sensitive: bool) -> Vec<char> {
     let mut out = Vec::new();
     let mut pending_space = false;
     for ch in query.chars() {
+        if ch == '\u{00AD}' {
+            continue;
+        }
         if ch.is_whitespace() {
             if !out.is_empty() {
                 pending_space = true;
@@ -256,7 +553,7 @@ fn normalize_query(query: &str) -> Vec<char> {
             out.push(' ');
             pending_space = false;
         }
-        out.extend(ch.to_lowercase());
+        fold_push(&mut out, ch, case_sensitive);
     }
     out
 }
@@ -581,32 +878,112 @@ fn build_page_text(mut raw: Vec<RawCell>) -> PageText {
         }
     }
 
-    // Searching index: lowercase, whitespace-collapsed, mapped back to cells.
+    // Line bands for binary-search hit testing. Cells for one line are
+    // contiguous in reading order.
+    let mut lines: Vec<TextLine> = Vec::new();
+    let mut current_line: Option<u32> = None;
+    for (index, cell) in cells.iter().enumerate() {
+        if cell.ch == '\n' {
+            continue;
+        }
+        let index_u = index as u32;
+        if current_line == Some(cell.line)
+            && let Some(line) = lines.last_mut()
+        {
+            line.y0 = line.y0.min(cell.rect[1]);
+            line.y1 = line.y1.max(cell.rect[3]);
+            line.last = index_u;
+        } else {
+            lines.push(TextLine {
+                y0: cell.rect[1],
+                y1: cell.rect[3],
+                first: index_u,
+                last: index_u,
+            });
+            current_line = Some(cell.line);
+        }
+    }
+
+    // Searching index: fold diacritics and ligatures, drop soft hyphens, join
+    // hyphenated line breaks, collapse whitespace, map back to cells.
     let mut hay = Vec::new();
     let mut hay_map = Vec::new();
+    let mut hay_case = Vec::new();
+    let mut hay_case_map = Vec::new();
     let mut pending_space: Option<u32> = None;
-    for (index, cell) in cells.iter().enumerate() {
-        if cell.ch == '\n' || cell.ch.is_whitespace() {
+    let mut suppress_space = false;
+    let mut index = 0usize;
+    while index < cells.len() {
+        let ch = cells[index].ch;
+        if ch == '\u{00AD}' {
+            index += 1;
+            continue;
+        }
+        let is_hyphen = matches!(ch, '-' | '\u{2010}' | '\u{2011}');
+        if is_hyphen && hyphen_ends_line(&cells, index) {
+            suppress_space = true;
+            index += 1;
+            continue;
+        }
+        if ch == '\n' || ch.is_whitespace() {
             if !hay.is_empty() && pending_space.is_none() {
                 pending_space = Some(index as u32);
             }
+            index += 1;
             continue;
         }
         if let Some(ws) = pending_space.take() {
-            hay.push(' ');
-            hay_map.push(ws);
+            if suppress_space {
+                suppress_space = false;
+            } else {
+                hay.push(' ');
+                hay_map.push(ws);
+                hay_case.push(' ');
+                hay_case_map.push(ws);
+            }
         }
-        for lower in cell.ch.to_lowercase() {
-            hay.push(lower);
-            hay_map.push(index as u32);
+        let index_u = index as u32;
+        let mut lower = Vec::new();
+        fold_push(&mut lower, ch, false);
+        for c in lower {
+            hay.push(c);
+            hay_map.push(index_u);
         }
+        let mut caseless = Vec::new();
+        fold_push(&mut caseless, ch, true);
+        for c in caseless {
+            hay_case.push(c);
+            hay_case_map.push(index_u);
+        }
+        index += 1;
     }
 
     PageText {
         cells,
+        lines,
         hay,
         hay_map,
+        hay_case,
+        hay_case_map,
     }
+}
+
+/// True when the hyphen at `index` is the last glyph on its line, i.e. only
+/// whitespace or a line-break cell follows it before the line ends.
+fn hyphen_ends_line(cells: &[TextCell], index: usize) -> bool {
+    let line = cells[index].line;
+    for cell in &cells[index + 1..] {
+        if cell.ch == '\n' {
+            return true;
+        }
+        if cell.line != line {
+            return true;
+        }
+        if !cell.ch.is_whitespace() {
+            return false;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -689,8 +1066,11 @@ mod tests {
         map.extend(12..=16);
         let page = PageText {
             cells,
-            hay,
+            lines: Vec::new(),
+            hay: hay.clone(),
             hay_map: map,
+            hay_case: hay,
+            hay_case_map: Vec::new(),
         };
         // "world again" spans the line break.
         let hits = page.find("WORLD   again");
@@ -723,8 +1103,11 @@ mod tests {
         push(&mut cells, "bird", 1, 0);
         let page = PageText {
             cells,
+            lines: Vec::new(),
             hay: Vec::new(),
             hay_map: Vec::new(),
+            hay_case: Vec::new(),
+            hay_case_map: Vec::new(),
         };
         assert_eq!(page.word_at(5), (4, 6));
         assert_eq!(page.line_at(5), (0, 6));

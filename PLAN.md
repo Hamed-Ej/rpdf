@@ -8,17 +8,16 @@ A minimal, modern, native PDF reader written in Rust with [GPUI](https://gpui.rs
 
 **One job: make reading PDFs feel calm.**
 
-- The page is the hero. Chrome is a thin header and a floating pill that stay out of the way.
-- Monochrome surfaces, one accent colour, no gradients, no glassmorphism, no clutter.
-- Instant startup, 60 fps scrolling and zooming, crisp text at every zoom level.
-- Keyboard-first (arrows, `Ctrl+O`, `Ctrl+=` / `Ctrl+-` / `Ctrl+0`), mouse-friendly.
+- The page is the hero; chrome is a quiet, solid workspace around it.
+- Opaque layered surfaces, one orange accent on warm near-black, no gradients, no glassmorphism, no clutter.
+- Instant startup, smooth scrolling and zooming, crisp text at every zoom level.
+- Keyboard-first (arrows, `Home`/`End`, `Ctrl+O`, `Ctrl+W`, `Ctrl+F`, zoom shortcuts), mouse-friendly.
 - Zero runtime dependencies: no WebView, no bundled Chromium, no system Poppler/PDFium.
 
-### Non-goals (v1)
+### Non-goals
 
 - Editing, annotating, form filling, signing, OCR.
-- Cloud sync, accounts, tabs/workspaces.
-- Plugins or scripting.
+- Cloud sync, accounts, plugin/scripting.
 
 ---
 
@@ -26,22 +25,23 @@ A minimal, modern, native PDF reader written in Rust with [GPUI](https://gpui.rs
 
 | Concern | Choice | Why |
 |---|---|---|
-| UI framework | `gpui = "0.3"` + `gpui_platform = "0.3"` | GPU-accelerated, native Windows/macOS/Linux, flexbox + Tailwind-like styling, strong async story. Note: 0.3 uses `gpui_platform::application()`; `Application::new()` from the older docs no longer exists. |
-| PDF parsing + rasterization | `hayro = "0.10"` | Pure Rust, no native libraries, read-only, actively maintained, 1,500+ PDF regression suite, CPU rendering is trivially parallelised across pages. |
-| Errors | `anyhow = "1"` | Application-level error reporting; library-style typed errors can come later if needed. |
-| Images into GPUI | `hayro` → PNG → `gpui::Image::from_bytes(ImageFormat::Png, …)` | Simplest correct path for v1. Later: hand raw pixmaps to `RenderImage` (via the `image` crate's `Frame`) to skip PNG encode/decode. |
+| UI framework | `gpui = "0.3"` + `gpui_platform = "0.3"` | GPU-accelerated, native Windows/macOS/Linux, flexbox + utility styling, strong async story. |
+| PDF parsing + rasterization | `hayro = "0.10"` | Pure Rust, no native libraries, read-only, actively maintained. |
+| Images into GPUI | `hayro` → RGBA/PNG → `RenderImage` / `gpui::Image` | Pages, tiles and thumbnails are rasterized off-thread and cached with bounded budgets. |
+| Serialization | `serde` + `serde_json` | Last-document and bookmark persistence in `%APPDATA%\rpdf\state.json`. |
+| Windows polish | `windows-sys` | Custom title bar integration (caption buttons, borderless frame, `fxc` shim build). |
 
 ### Alternatives considered
 
-- **pdfium-render** — best fidelity/feature set (text extraction, selection), but ships/loads a large C++ `pdfium` binary per platform and complicates packaging. Keep as a fallback if hayro has a blocking rendering gap.
+- **pdfium-render** — best fidelity/feature set, but ships/loads a large C++ `pdfium` binary per platform. Keep as a fallback if hayro has a blocking rendering gap.
 - **mupdf-rs** — excellent quality, but AGPL / heavy build.
 - **pdf.js in a WebView** — not native, defeats the purpose.
 
 ### Known hayro limitations to design around
 
-- No text layer/coordinates exposed yet → search and text selection are scheduled after the rendering core (see M4), using `pdf-extract` for text and later hayro's interpreter hooks for geometry.
-- CPU-only and single-threaded per page → render pages off the UI thread, one task per page, lazily and with a small cache.
-- Malformed/expensive PDFs can be slow or panic-prone → render in background tasks only, surface errors as a dismissible banner, never unwrap on PDF input.
+- CPU-only rasterization → render pages off the UI thread, lazily, with bounded caches.
+- Malformed/expensive PDFs can be slow or panic-prone → render in background tasks, surface errors as a dismissible banner, never unwrap on PDF input.
+- Some fonts or scanned pages have no extractable Unicode text → search and selection skip them silently.
 
 ---
 
@@ -49,115 +49,149 @@ A minimal, modern, native PDF reader written in Rust with [GPUI](https://gpui.rs
 
 ```
 src/
-├── main.rs            entry point
-├── app.rs             window creation, focus, app-level setup
-├── theme.rs           palette (light/dark, follows system appearance)
-├── document.rs        Document: open, metadata, page sizes, render_page(scale)
+├── main.rs              entry point
+├── app.rs               window creation, focus, app-level setup, font registration
+├── platform.rs          Windows window polish (border/outline, caption integration)
+├── theme.rs             design tokens + dark/light palettes
+├── state.rs             SavedState persistence, bookmarks, sidebar/rail settings
+├── document.rs          Document: open, sizes, outline, links, text extraction, exact-scale tile/thumbnail rendering, page themes
+├── text.rs              glyph-run text extraction, search index, selection/copy helpers
 └── ui/
     ├── mod.rs
-    └── reader.rs      ReaderView: state, layout, virtualization, actions, rendering
+    ├── layout.rs        PageLayout, viewport/chrome measurements, fit helpers
+    └── reader/
+        ├── mod.rs       ReaderView state, tabs, actions, keybindings, virtualization state
+        ├── render.rs    frame composition + overlays/actions wiring
+        ├── titlebar.rs  title bar, document tabs, window caption controls
+        ├── toolbar.rs   toolbar layout, pager, zoom menu, More menu, copy page text
+        ├── sidebar.rs   Pages/Outline/Bookmarks/Search panels, tiles, resize drag
+        ├── statusbar.rs bottom status bar
+        ├── canvas.rs    page virtualizer, lazy render scheduling, scrollbar, links, selection paint
+        ├── search.rs    inline search field, hit cycling, background text scanning
+        ├── dialogs.rs   external-link dialog, error banner
+        ├── input.rs     keyboard handlers, page/zoom field editing, action handlers
+        ├── chrome.rs    shared buttons/icon buttons, tooltips, caret helpers
+        └── icons.rs     embedded SVG icon set
 ```
 
 ### Data flow
 
-1. `OpenDocument` (button or `Ctrl+O`, later drag-and-drop and CLI arg) → `cx.prompt_for_paths` (GPUI's native dialog; no `rfd` needed) → `Document::open`.
-2. `Document` is wrapped in `Arc` and stored on `ReaderView`; it is `Send + Sync`, so clones move into background tasks.
-3. `render()` computes a layout (`page_scale`, per-page tops/heights) from `viewport width - gutters`, the user's `zoom`, and cached page sizes (PDF points).
-4. Visible pages (`scroll offset` + viewport ± 1 page) are requested via `cx.background_executor().spawn(...)`. Each task creates its own hayro `RenderCache` (it is `!Sync`), rasters the page at `css_scale × device_scale_factor`, encodes PNG, and returns.
-5. Results are inserted into `cache: HashMap<(page, scale_bucket), RenderedPage>` on the foreground, then `cx.notify()`.
-6. Virtualized canvas: only visible pages are real children; spacers above/below preserve exact scroll geometry, so a 1,000-page document has the same DOM cost as a 3-page one.
+1. **Open** (`Ctrl+O`, `+`, More → Open PDF…, empty-state button, CLI args, drag-drop) → file picker or path → `Document::open` → new tab appended.
+2. Each tab owns its `Document`, page index, zoom mode, scroll/animation state, page image cache, text cache, search index and selection. Switching tabs swaps the active index without re-rasterizing.
+3. `render()` composes title bar, toolbar, sidebar + canvas, status bar, overlays. `layout::PageLayout` computes page positions from cached page sizes, viewport size and zoom/fit mode.
+4. Visible pages are requested via background tasks at the exact effective raster scale (`layout.scale * DPR`, quantized only to millionths for the cache key; `tile_grid` for large zoom, thumbnails at low resolution); results fold into the tab's cache and trigger `cx.notify()`. Tiles are drawn at native pixel size (no scale-bucket resampling or overlap stretch), so text stays crisp. Evicted GPU textures are drained on the owning window.
+5. Text extraction is lazy and incremental (`PageText` cells); search, selection, copy and outlines build on it.
+6. Input: GPUI actions dispatch from key context (`Rpdf`, `Rail`, `Search`, `Pill`, `Zoom`); scroll/zoom animation ticks run on the display frame clock.
 
 ### Key invariants
 
-- **Never render on the UI thread.** `Document::render_page` is only ever called inside a background task.
-- **Scale bucketing** (1/100th of a CSS px per pt) prevents re-rasterizing on sub-pixel scroll changes; zoom changes produce new cache keys, keeping the previous zoom instant to return to.
-- **Cache is bounded** (`CACHE_LIMIT = 24` pages, cleared when exceeded). Future: LRU keyed by distance from the current page + memory budget.
-- **No `cx.notify()` inside `render`.** Derived state (`current` page) is updated silently; side effects are limited to spawning idempotent background tasks.
-- **Errors are values**: `anyhow::Result` from document/render code; shown as a banner in the UI.
+- **Never render on the UI thread.** Document rasterization only runs in background tasks.
+- **Animated zoom with exact-scale tiling**: zoom changes ease visual scale and anchored scroll over 160 ms (100 ms for `Ctrl+wheel`) and retarget from the current frame on repeated input; tile rasterization pauses during the transition, then a 120 ms debounce settles before re-rasterizing at `layout.scale * DPR`. Textures map 1:1 to device pixels while the complete previous cached raster shows scaled beneath incoming exact tiles, so grid changes never expose the page background; previously rendered scales stay cached until LRU eviction.
+- **Bounded caches** for base rasters and GPU images, evicted by distance and byte budget.
+- **Errors are values** (`anyhow::Result`), shown as a dismissible banner rather than panics.
+- **All chrome styling derives from `theme.rs` tokens.**
 
 ---
 
-## 4. Design system
+## 4. Design system summary
 
-**Palette (light)** — canvas `#F4F4F2`, paper `#FFFFFF`, ink `#18181B`, muted `#71717A`, hairline `#E4E4E7`, accent `#4F46E5`.
+See [DESIGN.md](DESIGN.md) for the full system and reference mock.
 
-**Palette (dark)** — canvas `#0E0E10`, paper `#FFFFFF`, ink `#F4F4F5`, muted `#8A8A93`, hairline `#27272A`, accent `#818CF8`.
-
-- Appearance follows the OS (`WindowAppearance`); no in-app theme toggle in v1.
-- **Typography**: system UI font; 12 px labels, 13 px controls, medium/semibold weights only for emphasis. No display headings inside chrome — the document title is secondary.
-- **Layout**: 48 px header that doubles as the window title bar (wordmark · hairline · filename on the left, draggable; zoom − / % / + and Open, then the window controls on the right), canvas with 48 px side gutters and 24 px between pages, page card with 3 px radius and soft shadow, bottom-center floating pill (`‹ 1 / 3 ›`).
-- **Controls**: flat, 28 px tall, hover = `surface_hover`, no borders except on the pill. Disabled controls render muted with no hover.
-- **Motion** (M5): subtle fade/slide on the pill when idle, fast 120–160 ms ease on hover/focus, no decorative animation.
-- **Empty state**: "Nothing open" + "Drop a PDF here, or open one from disk" + a single dark `Open PDF` pill button.
+- **Surfaces (dark)**: canvas `#0D0B09`, titlebar `#110F0D`, toolbar `#17130F`, sidebar `#14110E`, statusbar `#15120F`, surface `#221C17`, surface_raised `#2D251E`, hairline `#30271F`.
+- **Ink/accent**: ink `#F3ECE4`, muted `#9C8F83`, accent `#FF7A1A`, accent_text `#FFA45C`, accent_dim `#3E2515`, focus `#FF9A4D`, pdf_badge `#FF7A1A`.
+- Light palette mirrors the same warm orange family on cream surfaces and follows system appearance.
+- **Typography**: bundled Geist (400/500/600), 14 px wordmark, 12 px labels/controls, 10.5 px captions, 12 px status; tabular numerals for changing values.
+- **Geometry**: titlebar 40, toolbar 52, statusbar 36, toolbar controls 38×34 (19 px icons), radius 9 controls / 10 panels, sidebar default 280 (196–340), thumbnails 132 wide with 22 px badges; page gutter 32, page gap 16.
+- **Responsive toolbar**: compact `< 1160` hides search field/bookmark/copy/fit/fullscreen (search collapses to icon); minimal `< 880` additionally hides zoom controls.
+- **Focus mode**: `Ctrl+Shift+F` / toolbar / More toggles a windowed distraction-free view (title bar kept; toolbar, sidebar, status bar and scrollbar hidden); `Esc` exits.
+- **Fullscreen**: `F11` / toolbar toggles true presentation fullscreen hiding all chrome and the scrollbar; `Esc` restores the window.
+- **Page themes**: Normal, Dim, Dark, Sepia applied to page and thumbnail rasters only (section renamed from "Reading mode" to keep it distinct from focus mode).
+- **Motion**: eased scroll/rail motion and eased zoom transitions (ease-out cubic, geometric scale interpolation, pointer/centre anchor); hover/focus washes 120–180 ms; `reduce_motion` snaps transitions.
+- **Text & selection**: visible pages extract first, nearby pages prefetch in the background (all pages while searching); selection drags repaint live on every pointer move.
 
 ---
 
 ## 5. Milestones
 
-### M0 — Foundation (done in this scaffold)
-- [x] Cargo project, toolchain, `.gitignore`, release profile.
-- [x] Dependencies fetched and a compiling app window.
-- [x] `Document` API: open, file name, page count, page sizes, `render_page(scale)`.
-- [x] `ReaderView` with open dialog, fit-width continuous layout, lazy render, page cache, zoom, prev/next, pill, empty state, error banner.
-- [x] Frameless window: the header is the title bar (`window_control_area` for drag/min/max/close), system outline disabled in `platform.rs`.
-- [x] Skills installed (`gpui-*` from `cnwzhu/gpui-skills`).
+### M0 — Foundation — done
+- [x] Cargo project, toolchain, `.gitignore`, `fxc` shim for machines without the Windows SDK.
+- [x] Frameless window with custom title bar and caption controls; system outline disabled.
+- [x] `Document` API: open, metadata, outline, links, page sizes, tile/thumbnails, text extraction.
+- [x] `ReaderView` with file dialog, empty state, error banner, continuous fit-width layout, lazy rendering, bounded caches.
 
-### M1 — Solid single-window reader
-- [ ] Drag-and-drop files (GPUI `on_drop::<ExternalPaths>`), CLI path argument, reopen last file.
-- [ ] Open-in-system / recent files (GPUI `add_recent_document`).
-- [ ] Measure canvas width via `canvas`/bounds observer instead of `window.bounds()` so the page never jumps on resize.
-- [ ] Keyboard: PageUp/PageDown, Home/End, `j`/`k`, `Space`/`Shift+Space`; `Esc` closes overlays.
-- [ ] Cancel stale render tasks when the document changes or zoom moves on (task handle / generation counter).
-- [ ] Memory-bounded LRU cache (distance-from-current eviction) + prefetch next/previous pages while idle.
-- [ ] Render raw RGBA → `RenderImage` path to remove the PNG encode/decode round-trip.
+### M1 — Single-window reader — done
+- [x] CLI path arguments and drag-and-drop.
+- [x] Keyboard navigation: arrows, PageUp/PageDown, Home/End.
+- [x] Eased smooth scrolling and custom scrollbar (drag + track click).
+- [x] Fit-width / fit-page modes, resize reflow, zoom presets and custom percentage, animated zoom transitions.
+- [x] Text selection (drag, double/triple click), `Ctrl+A`, `Ctrl+C`, `Esc`.
 
-### M2 — Zoom & navigation polish
-- [ ] Zoom presets (50–400%), fit-width / fit-page toggle, `Ctrl+wheel` zoom anchored at the cursor, pinch gesture on trackpads.
-- [ ] Smooth scroll for page jumps; scroll position preserved per zoom level (anchor page + fraction).
-- [ ] Outline/bookmarks sidebar (`hayro-syntax` document outline) with collapsible sections and active-section highlight.
-- [ ] Thumbnail sidebar for fast page scrubbing, rendered lazily at low resolution.
-- [ ] Password-protected PDFs: prompt + `Pdf::new_with_password`.
+### M2 — Sidebar & navigation — done
+- [x] Thumbnail rail with active-page frame and badges; follows current page.
+- [x] Outline panel from the PDF, click to jump.
+- [x] User bookmarks (`Ctrl+D` / toolbar / More menu, Bookmarks panel, persisted).
+- [x] Resizable sidebar (196–340), mode tiles Pages/Outline/Bookmarks/Search, keyboard rail selection.
+- [x] Links (internal jumps with `Alt+←` back, external-link confirmation dialog).
+- [x] Presentation fullscreen (`F11` / toolbar / More menu, `Esc` to exit).
 
-### M3 — Performance & robustness
-- [ ] Benchmark suite: time-to-first-page on a 50 MB / 1,000-page corpus; track p95 scroll frame time.
-- [ ] Tile-based rendering for very high zoom (only the visible region at 1:1 device pixels).
-- [ ] Fuzz/soak test with malformed PDFs; ensure no panics escape background tasks.
-- [ ] Linux (X11/Wayland) and macOS builds in CI; Windows as the primary dev platform.
+### M3 — Reading features — done
+- [x] Text search (`Ctrl+F`) inline with live results, hit steppers, highlights, sidebar results, `Esc` to close.
+- [x] Page themes (Normal/Dim/Dark/Sepia), persisted, with legacy night-switch migration.
+- [x] Tabs: open in new tab, close, cycle, per-tab state, overflow scrolling.
+- [x] Persistence of last document, page, zoom/fit, rail, sidebar geometry/tab, mode and bookmarks.
 
-### M4 — Reading features
-- [ ] Text search (`Ctrl+F`): extract text per page (start with `pdf-extract` or hayro interpreter text hooks), result list, jump-to-match, highlight overlay once glyph geometry is available from hayro.
-- [ ] Text selection + copy with positioned text runs.
-- [ ] Links (internal `GoTo`, external URLs → `cx.open_url`).
-- [ ] Presentation / two-page spread mode; reading progress indicator in the pill.
+### M4 — v3 redesign — done
+- [x] Dark-first design system tokens, Geist typography, embedded 24 px SVG icon set.
+- [x] Title bar with app mark, tab chips + PDF badge, `+`, native caption controls.
+- [x] Toolbar redesign: centred pager, page field with replace-on-type, zoom dropdown, inline search, raised/plain buttons, More menu, tooltips, responsive compact/minimal layouts.
+- [x] Sidebar redesign: mode tiles, thumbnail frames/badges, outline/bookmarks/search rows, resize handle.
+- [x] Status bar, dialogs, error banner, empty state redesign.
+- [x] Cleanup: modular `ui/reader/*` files, dead code removed, warning-free build.
+
+### M4.5 — Refinement after user testing — done
+- [x] Smaller chrome: shrunk title bar, toolbar, sidebar, status bar, controls, icons, type and spacing.
+- [x] Live text selection: drag highlight repaints on every pointer move without delay.
+- [x] Presentation fullscreen: true fullscreen canvas with all chrome and scrollbar hidden; `Esc` / `F11` restore.
+- [x] Orange-on-black palette with a warm cream/orange light palette.
+- [x] Lazy text extraction: visible pages first, nearby pages prefetched (all pages while searching).
+- [x] Cached-layout hit testing and cached layout reuse in canvas/search.
+- [x] Docs kept in sync (`README.md`, `DESIGN.md`, `PLAN.md`); warning-free clippy/tests/build.
+
+### M4.6 — Post-testing refinement — done
+- [x] Crisp page rendering: tiles keyed and rasterized at exact effective scale (`layout.scale * DPR`) and drawn at native size without tile-overlap stretch.
+- [x] Sidebar resize fixed: bidirectional live drag, overlay handle above canvas/sidebar, clamped 196–340 px, persisted on release.
+- [x] Windowed focus reading mode (`Ctrl+Shift+F` / toolbar / More, `Esc` exits): hides toolbar, sidebar, status bar and scrollbar while keeping the title bar and normal window; distinct from presentation fullscreen.
+- [x] Page-theme naming clarified (`Page theme` menu header, docs synced) and shortcut hints documented.
+
+### M4.7 — Smooth zoom polish — done
+- [x] Animated zoom transitions for shortcuts, presets, fit modes and `Ctrl+wheel`: geometric scale ease, pointer/centre anchor preserved, retargeted mid-gesture, fit-page glides to centre.
+- [x] Raster debounce paused during zoom motion and started after settle; frame clock drives animation frames; `reduce_motion` snaps immediately.
+- [x] Whole previous-scale raster backdrop under exact tiles with 1 px overlap on resampled frames, preventing white strips/seams while tile grids change.
 
 ### M5 — Finish
-- [ ] Idle-fading pill, subtle hover motion, reduced-motion respect (`cx.reduce_motion()`).
-- [ ] Persist window size, last file, per-document zoom/page (small JSON in app data dir).
-- [ ] Custom app icon, title, installer/bundle for Windows (and later macOS/Linux).
-- [ ] Accessibility pass (roles/labels on controls, focus rings), README with screenshots.
+- [ ] Release packaging: custom app icon/installer bundle for Windows (later macOS/Linux).
+- [ ] Password-protected PDFs (`Pdf::new_with_password`).
+- [ ] Presentation/two-page spreads and per-document tab restore.
+- [ ] Accessibility pass (roles/labels on controls, focus rings).
+- [ ] Benchmark suite and p95 frame-time tracking on a 50 MB / 1,000-page corpus.
 
 ---
 
-## 6. Risks & mitigations
+## 6. Resolved issues
 
-| Risk | Mitigation |
-|---|---|
-| GPUI is pre-1.0; API churn between 0.3.x minors | Pin minor (`0.3`), keep GPUI usage concentrated in `ui/` + `app.rs`, cover behaviour with non-UI tests for `document.rs`. |
-| hayro rendering gaps (CMYK blend, knockout groups, exotic fonts) | Accept for v1; keep `Document::render_page` behind our own API so a pdfium backend can be swapped in later without touching the UI. |
-| Large pages at high zoom → huge allocations | Clamp scale (currently 8 px/pt) and cap raster dimensions; move to visible-region tiles at high zoom. |
-| Memory growth from cached PNGs | Fixed cache limit now; LRU + byte budget in M1/M3. |
-| UI-thread stalls | All parsing/rendering/encoding on `background_executor`; UI thread only does layout + element building. |
-| Slow first build (GPUI is large) | Dev profile optimizes dependencies only; incremental rebuilds of our crate stay fast. |
-| GPUI's D3D11 renderer needs `fxc.exe` from the Windows SDK at build time | `tools/fxc-shim` reimplements the handful of `fxc` flags GPUI uses on top of `d3dcompiler_47.dll`; `tools/setup.ps1` builds it once and points `GPUI_FXC_PATH` at it. Machines that do have the SDK need neither. |
-
----
+- **`cargo test` build stall / stack overflow on Windows.** The test module in
+  `src/ui/reader/mod.rs` used `use super::*;`, which pulled GPUI's overlapping
+  glob imports into the test harness and made rustc's test build pathologically
+  slow (and overflow the default stack). Importing only the items the test
+  needs fixed both: `cargo test` now builds in seconds on the default stack and
+  needs no `RUST_MIN_STACK` workaround.
 
 ## 7. Commands
 
 ```powershell
 cargo run            # launch the reader (dev)
+cargo build          # warning-free debug build
 cargo build --release
-cargo check          # fast feedback
 cargo clippy --all-targets
 cargo test
 ```
@@ -166,20 +200,7 @@ cargo test
 
 ## 8. Related skills
 
-Installed in `~/.config/opencode/skills`:
-
-| Skill | Use for |
-|---|---|
-| `gpui-init` | Project scaffolding conventions |
-| `gpui-fundamentals` | Contexts, entities, elements, render lifecycle |
-| `gpui-entities` | State, subscriptions, borrow rules |
-| `gpui-elements` | Composing element trees, custom components |
-| `gpui-styling` | Flexbox, colours, spacing, responsive UI |
-| `gpui-actions` | Actions, keybindings, event handling |
-| `gpui-async` | Background render tasks, concurrency |
-| `gpui-patterns` | Modals, lists, forms, overlays |
-| `gpui-testing` | Testing GPUI views and async behaviour |
-| `gpui-troubleshooting` | Borrow-checker and runtime errors |
-| `gpui-code-quality` | Idioms, error handling, review checklist |
-| `pdf` (pre-existing) | PDF tooling knowledge (forms, extraction, reference) |
-| `frontend-design`, `theme-factory` (pre-existing) | Visual design direction and palette work |
+Installed in `~/.config/opencode/skills`: `gpui-init`, `gpui-fundamentals`,
+`gpui-entities`, `gpui-elements`, `gpui-styling`, `gpui-actions`, `gpui-async`,
+`gpui-patterns`, `gpui-testing`, `gpui-troubleshooting`, `gpui-code-quality`,
+plus `pdf`, `frontend-design`, `theme-factory`.

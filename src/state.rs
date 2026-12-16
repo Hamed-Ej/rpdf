@@ -1,13 +1,16 @@
 //! Last-document state, kept in `%APPDATA%\rpdf\state.json`.
 //!
 //! Only the document that was active when the app closed is remembered: its
-//! page, zoom mode and the two reading switches (night mode and the rail).
-//! Tabs are not restored; v2 is "last document only".
+//! page, zoom mode, page theme, rail state and sidebar geometry/bookmarks.
+//! Tabs are not restored; v2 is "last document only". The legacy `night`
+//! boolean is still read to migrate old files to the Dark page theme.
 
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
+
+use crate::document::ReadingMode;
 
 /// How the saved zoom value should be interpreted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,12 +39,39 @@ fn default_page() -> usize {
     1
 }
 
+/// Sidebar mode remembered across sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarMode {
+    #[default]
+    Pages,
+    Outline,
+    Bookmarks,
+    Search,
+}
+
+/// One user bookmark: a page in one document, remembered across sessions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub path: String,
+    /// 1-based page number, like `page` in the pill.
+    pub page: usize,
+}
+
+fn default_sidebar_width() -> f32 {
+    crate::theme::SIDEBAR_DEFAULT_W
+}
+
+fn is_default_sidebar_width(width: &f32) -> bool {
+    (*width - default_sidebar_width()).abs() < 0.01
+}
+
 /// The JSON document written to `state.json`.
 ///
-/// `page` is 1-based so the file reads like the page number in the pill.
+/// `page` is 1-based so the file reads like the page number in the status bar.
 /// `fit` is omitted when the reader was at an explicit zoom, keeping the
-/// common file to the five fields in the design (`path`, `page`, `zoom`,
-/// `night`, `rail`).
+/// common file small (`path`, `page`, `zoom`, `night`, `rail`). Sidebar
+/// geometry and bookmarks are omitted at their defaults.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,6 +86,27 @@ pub struct SavedState {
     pub rail: bool,
     #[serde(default, skip_serializing_if = "Fit::is_custom")]
     pub fit: Fit,
+    /// Per-document page theme. Omitted when Normal so files written by this
+    /// version keep the five-field shape; older files with `night: true` and
+    /// no `mode` migrate to Dark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ReadingMode>,
+    /// Sidebar width in CSS pixels; omitted at the default.
+    #[serde(
+        default = "default_sidebar_width",
+        skip_serializing_if = "is_default_sidebar_width"
+    )]
+    pub sidebar_width: f32,
+    /// Sidebar mode last shown; omitted for Pages.
+    #[serde(default, skip_serializing_if = "is_pages_mode")]
+    pub sidebar_mode: SidebarMode,
+    /// User bookmarks across all documents (page jumps, not annotations).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<Bookmark>,
+}
+
+fn is_pages_mode(mode: &SidebarMode) -> bool {
+    *mode == SidebarMode::Pages
 }
 
 impl Default for SavedState {
@@ -67,6 +118,10 @@ impl Default for SavedState {
             night: false,
             rail: false,
             fit: Fit::Custom,
+            mode: None,
+            sidebar_width: default_sidebar_width(),
+            sidebar_mode: SidebarMode::Pages,
+            bookmarks: Vec::new(),
         }
     }
 }
@@ -77,6 +132,15 @@ impl SavedState {
             .as_deref()
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
+    }
+
+    /// The page theme to restore, migrating the old boolean night switch.
+    pub fn reading_mode(&self) -> ReadingMode {
+        match self.mode {
+            Some(mode) => mode,
+            None if self.night => ReadingMode::Dark,
+            None => ReadingMode::Normal,
+        }
     }
 }
 
@@ -154,6 +218,8 @@ mod tests {
             night: false,
             rail: false,
             fit: Fit::Custom,
+            mode: None,
+            ..SavedState::default()
         };
         let value: serde_json::Value =
             serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
@@ -170,12 +236,20 @@ mod tests {
             path: Some(r"C:\books\book.pdf".to_string()),
             page: 3,
             zoom: 1.6,
-            night: true,
+            night: false,
             rail: true,
             fit: Fit::Width,
+            mode: Some(ReadingMode::Sepia),
+            sidebar_width: 260.0,
+            sidebar_mode: SidebarMode::Outline,
+            bookmarks: vec![Bookmark {
+                path: r"C:\books\book.pdf".to_string(),
+                page: 12,
+            }],
         };
         let json = serde_json::to_string(&state).unwrap();
         assert!(json.contains(r#""fit":"width""#));
+        assert!(json.contains(r#""mode":"sepia""#));
         let round: SavedState = serde_json::from_str(&json).unwrap();
         assert_eq!(state, round);
         let legacy: SavedState =
@@ -183,5 +257,33 @@ mod tests {
         assert_eq!(legacy.fit, Fit::Custom);
         assert!(!legacy.night);
         assert!(!legacy.rail);
+        assert_eq!(legacy.reading_mode(), ReadingMode::Normal);
+        let old_night: SavedState =
+            serde_json::from_str(r#"{"path":"x.pdf","page":2,"night":true}"#).unwrap();
+        assert_eq!(old_night.reading_mode(), ReadingMode::Dark);
+    }
+
+    #[test]
+    fn sidebar_and_bookmarks_round_trip_and_migrate() {
+        let state = SavedState {
+            sidebar_width: 260.0,
+            sidebar_mode: SidebarMode::Bookmarks,
+            bookmarks: vec![Bookmark {
+                path: "a.pdf".to_string(),
+                page: 3,
+            }],
+            ..SavedState::default()
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains(r#""sidebar_mode":"bookmarks""#));
+        assert!(json.contains(r#""sidebar_width":260"#));
+        let round: SavedState = serde_json::from_str(&json).unwrap();
+        assert_eq!(state, round);
+        // Pre-redesign files load with the default geometry and no bookmarks.
+        let legacy: SavedState =
+            serde_json::from_str(r#"{"path":"a.pdf","page":2,"zoom":1.25}"#).unwrap();
+        assert_eq!(legacy.sidebar_mode, SidebarMode::Pages);
+        assert!((legacy.sidebar_width - default_sidebar_width()).abs() < 0.01);
+        assert!(legacy.bookmarks.is_empty());
     }
 }

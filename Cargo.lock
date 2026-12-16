@@ -4126,11 +4126,14 @@ name = "rpdf"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "gpui",
  "gpui_platform",
  "hayro",
+ "image",
  "serde",
  "serde_json",
+ "smallvec",
  "windows-sys 0.61.2",
 ]
 

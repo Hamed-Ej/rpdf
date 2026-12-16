@@ -1,281 +1,298 @@
-# rpdf — v2 design
+# rpdf — design system
 
-The design brief that came out of the interview, written down so the code has
-something to be measured against. Where this file and the code disagree, this
-file is wrong until it is updated.
+The design brief for the v3 redesign, written down so the code has something
+to be measured against. Where this file and the implementation disagree, the
+implementation is the source of truth until this file is updated.
+
+The reference mock lives at [`docs/design/rpdf-redesign.png`](docs/design/rpdf-redesign.png).
 
 ## 1. Direction
 
-**Soft glass, quiet paper.** The document is the object; everything else is a
-translucent layer hovering over it. Chrome is cool glass, the page is warm
-paper, and a single indigo accent appears only where the reader is looking.
+**Solid, layered chrome around the paper.** The document is the focus; the
+application frame is an opaque, dark-first workspace that stays where it is.
+Nothing fades out while reading, and nothing floats over the page except
+menus and dialogs. Surfaces are layered from near-black (canvas) through warm
+charcoal to lifted brown-black (raised buttons and menus), divided by 1 px
+hairlines, with a single orange accent marking the active tab, active sidebar
+tile, active toolbar mode, selected thumbnail and text selection. Windowed focus
+mode keeps the title bar and normal frame but removes the toolbar, sidebar,
+status bar and scrollbar; presentation fullscreen removes every band of chrome
+so only the page remains.
 
-What v1 got wrong: it read as a scaffold (flat opaque bar, one floating pill,
-default system type) and had no signature. v2 fixes identity through three
-things — the material (glass), the typeface (**Geist**, bundled), and the
-indigo accent — rather than through decoration.
-
-## 2. Reading model
-
-Continuous vertical scroll, fit-width by default. One tall column of pages with
-a fixed gutter between them, like a well-set document. No pagination mode in v2.
-
-### 2.1 Scrolling
-
-Wheel and trackpad input feed a target offset that the viewport eases toward over
-time, exponentially, with a 50 ms time constant for wheel notches and 28 ms for
-precise trackpad deltas. Notches accumulate, so a flick of the wheel glides and
-decays instead of stopping dead. Page jumps and (once built) thumbnail clicks use
-the same easing, which keeps the reader oriented when the target is hundreds of
-pixels away.
-
-The ease runs on the display's own frame clock (`request_animation_frame`), and
-its step is derived from elapsed time rather than a fixed fraction per frame, so
-the motion feels identical at 60, 120 or 144 Hz and a dropped frame cannot
-produce a jump.
-
-Native scrolling is deliberately not used. The canvas clips its content and the
-page column is translated by the offset, which gives the virtualizer an exact
-number to work from and leaves room for chrome that fades independently. In
-place of the native scrollbar there is an owned one: a 14 px hit strip on the
-right edge holding a 5 px thumb that grows to 8 px and brightens on hover or
-drag. Dragging is direct manipulation — the thumb stays under the pointer — while
-clicking the track eases to that position on the same curve as a page jump. The
-thumb never disappears entirely, so a mouse user always has something to grab.
-
-## 2.2 Tabs
-
-Every document opens in its own tab, and each tab owns its zoom, scroll position
-and page cache — switching back is instant and costs no rasterization.
-
-Tabs live in the header itself rather than a second row, so the reading area is
-never reduced. With one document open the slot reads as a plain filename; from
-two documents on it becomes a strip of 26 px chips (max 180 px, ellipsized,
-close affordance on the right, active chip filled). `Ctrl+T`/`Ctrl+O` opens,
-`Ctrl+W` closes, `Ctrl+Tab` cycles. The wordmark and the empty header area stay
-draggable; the chips themselves are not, so clicks never move the window.
-
-## 3. Layout
+The frame has four structural bands, each with one job:
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│  rpdf ── filename.pdf        −  100%  +   Open       ─ □ ✕    │  header, 44px, glass
-├────────┬─────────────────────────────────────────────────────┤
-│ ▛▀▀▀▜  │                                                     │
-│ ▙▄▄▄▟1 │                    ┌─────────────┐                  │
-│ ▛▀▀▀▜  │                    │             │                  │
-│ ▙▄▄▄▟2 │                    │    page     │                  │  canvas
-│ ▛▀▀▀▜  │                    │             │                  │
-│ ▙▄▄▄▟3 │                    └─────────────┘                  │
-│        │                        ‹ 3 / 862 ›                  │  pill, floats
-└────────┴─────────────────────────────────────────────────────┘
-  rail, 180px, glass overlay — does not reflow the page
+┌──────────────────────────────────────────────────────────────────────┐
+│ [mark] rPDF   [ tab •  × ]  +                              −  □  ×    │ title bar, 40 px
+├──────────────────────────────────────────────────────────────────────┤
+│ [list] │ [ search… ] │ [bm]    « ‹ [page] / total › »   − [100% ⌄] + │ toolbar, 52 px
+├────────┬─────────────────────────────────────────────────────────────┤
+│ tiles  │                                                             │
+│ ────── │                       page column                           │
+│ thumbs │                                                             │
+│        │                                                  scrollbar  │
+├────────┴─────────────────────────────────────────────────────────────┤
+│ doc · Page n of m · zoom                                  Ready · …  │ status bar, 36 px
+└──────────────────────────────────────────────────────────────────────┘
 ```
 
-- The **header** is still the window's title bar: the left half is the drag
-  area, the right end carries min/max/close.
-- The **rail** overlays the canvas rather than pushing it, so opening it never
-  re-lays-out the page you are reading.
-- The **pill** sits 20 px above the bottom edge, centred, and is the only chrome
-  that stays visible while reading.
+## 2. Colour
 
-## 4. Materials and colour
+All colours live in `src/theme.rs` as semantic tokens. The dark palette is
+shown first; the light palette mirrors the same roles.
 
-Glass = a translucent surface + 1 px hairline + a soft shadow, layered over the
-document. Tokens carry alpha, so the same names work over a white page and over
-the dark canvas.
-
-| Token | Dark | Light |
+| Token | Dark | Role |
 |---|---|---|
-| `canvas` | `#0E0E10` | `#F4F4F2` |
-| `glass` | `#141418 / 72%` | `#FFFFFF / 76%` |
-| `glass_strong` | `#1B1B21 / 88%` | `#FFFFFF / 92%` |
-| `hairline` | `#FFFFFF / 9%` | `#000000 / 8%` |
-| `ink` | `#F4F4F5` | `#18181B` |
-| `muted` | `#8A8A93` | `#71717A` |
-| `accent` | `#818CF8` | `#4F46E5` |
-| `accent_soft` | `#818CF8 / 22%` | `#4F46E5 / 14%` |
-| `skeleton` | `#1F1F23` | `#E9E9E7` |
+| `canvas` | `#0D0B09` | near-black backdrop behind the pages |
+| `titlebar` | `#110F0D` | title bar; also the inset fill of the page and zoom fields |
+| `toolbar` | `#17130F` | toolbar |
+| `sidebar` | `#14110E` | sidebar |
+| `statusbar` | `#15120F` | status bar |
+| `surface` | `#221C17` | raised toolbar buttons, search field, inactive badges, tab hover |
+| `surface_raised` | `#2D251E` | active tab chip, dropdown menus |
+| `hover` / `pressed` | `#FFFFFF14` / `#FFFFFF24` | overlay states on any surface |
+| `hairline` | `#30271F` | dividers, borders, thumbnail frames, menu borders |
+| `ink` | `#F3ECE4` | primary text and icons (warm off-white) |
+| `muted` | `#9C8F83` | secondary text, placeholders, disabled controls |
+| `accent` | `#FF7A1A` | active tile, selected thumbnail border, badges, focus |
+| `accent_text` | `#FFA45C` | accent text on dark surfaces and active menu items |
+| `accent_dim` | `#3E2515` | fill of the active sidebar tile |
+| `accent_ink` | `#1A0D02` | icon/text on `accent` |
+| `accent_soft` | `#FF7A1A33` | active menu-row wash, text selection wash |
+| `focus` | `#FF9A4D` | focused field borders |
+| `selection` | `#FF7A1A59` | text-selection wash over page text |
+| `search_hit` / `search_hit_current` | `#FFC85738` / `#FFC85780` | all search matches / current match |
+| `search_accent` | `#FFC857` | outline around the current search match |
+| `pdf_badge` | `#FF7A1A` | orange PDF badge in the tab chip |
+| `danger` | `#F26D6D` | error text |
+| `caption_close_hover` | `#E81123` | system close-button hover |
 
-Indigo is the only hue. It marks: the current page number, the active thumbnail,
-the search hit, the text selection. Nothing else.
+The light palette mirrors the same roles with warm cream surfaces, dark brown
+ink and the same burnt-orange accent family.
 
-The window itself is **subtle acrylic** (`WindowBackgroundAppearance::Blurred`)
-so the desktop tints the gutters at low strength, while the paper stays fully
-opaque. If the platform refuses it, the app falls back to the solid canvas with
-no visual difference in the page area — the glass chrome does the identity work.
+Page themes (`Normal`, `Dim`, `Dark`, `Sepia`) are applied to rendered page
+and thumbnail rasters in `src/document.rs`, never to chrome.
 
-## 5. Typography
+## 3. Typography
 
-Geist, bundled in `assets/fonts` (OFL, latin subset, weights 400/500/600).
-Glyphs outside the subset fall back through the system font stack, so Persian
-or CJK filenames still render.
+[Bundled Geist](assets/fonts) (OFL, weights 400/500/600) across the whole UI.
+Glyphs outside the bundled subset fall back through the system stack so
+Persian, Arabic or CJK filenames still render.
 
-| Role | Size | Weight | Notes |
+| Role | Token | Size | Weight |
 |---|---|---|---|
-| Wordmark | 13 | 600 | `rpdf`, tracked −0.01em |
-| Filename | 12.5 | 400 | `muted`, truncated with a fade, never wraps |
-| Control label | 12.5 | 500 | `ink`, hover raises to `glass_strong` |
-| Page count / pill | 12 | 500 | tabular numerals, accent for the current page |
-| Caption | 11 | 400 | rail page numbers, hints |
+| Wordmark | `TEXT_WORDMARK` | 14 | 600 |
+| Tab title | `TEXT_TAB` | 12 | 500 |
+| Toolbar label / menus | `TEXT_LABEL` | 12 | 500 |
+| Page field, total, zoom | `TEXT_PAGE` | 12 | 500 |
+| Tooltips, captions, shortcuts | `TEXT_CAPTION` | 10.5 | 400/500 |
+| Sidebar rows and tiles | `TEXT_SIDEBAR` | 11.5 | 500 |
+| Status bar | `TEXT_STATUS` | 12 | 400/500 |
 
-Numerals are tabular everywhere they change (`3 / 862`, `100%`) so nothing
-jitters while scrolling.
+Numerals that change while scrolling or zooming use tabular figures
+(`tabular_numerals()`).
 
-## 6. Chrome behaviour
+## 4. Geometry and spacing
 
-The header and rail **fade out** while reading and return on intent:
+Tokens in `src/theme.rs`:
 
-| Trigger | Result |
+| Token | Value | Use |
+|---|---|---|
+| `TITLEBAR_H` | 40 | title bar height |
+| `TOOLBAR_H` | 52 | toolbar height |
+| `STATUSBAR_H` | 36 | status bar height |
+| `CONTROL_H` / `CONTROL_W` | 34 / 38 | every toolbar button |
+| `ICON_SIZE` | 19 | icons inside toolbar buttons |
+| `ICON_SIZE_SMALL` | 12 | title bar marks and tab close |
+| `RADIUS_CONTROL` | 9 | buttons, fields, pills, tabs |
+| `RADIUS_PANEL` | 10 | dropdown menus |
+| `RADIUS_PAGE` | 4 | page cards |
+| `TAB_H` | 28 | document tab chip |
+| `SIDEBAR_TILE_H` | 52 | sidebar mode tile |
+| `SIDEBAR_MIN_W` / `SIDEBAR_MAX_W` / `SIDEBAR_DEFAULT_W` | 196 / 340 / 280 | resizable sidebar |
+| `THUMB_W` / `THUMB_BADGE_H` | 132 / 22 | thumbnail and page badge |
+| `SPACE_1…6` | 4, 8, 12, 16, 20, 24 | 4 px spacing grid |
+
+Icons are a 24×24 stroke set in `assets/icons/`, embedded via `include_str!`
+and painted with `currentColor`, so tinting follows the token colour.
+
+## 5. Components
+
+### 5.1 Title bar
+
+- 12 px left inset, 4 px right inset, `titlebar` fill, 1 px bottom hairline.
+- Orange rounded-square app mark (22 px) with a dark open-book glyph, then the
+  **rPDF** wordmark.
+- Document tabs are 28 px chips: file-type badge (orange PDF badge), filename
+  (truncated with ellipsis, max 200 px), close `×`. The active chip uses
+  `surface_raised` with `ink` text; inactive chips are transparent with `muted`
+  text and a subtle hover. The tab strip scrolls horizontally when tabs
+  overflow.
+- `+` opens a new tab through the native file picker.
+- Window caption buttons (minimise, maximise, close, 38 px wide) sit at the
+  right; the empty title bar area drags the window and double-clicks to
+  maximise.
+- With more than one tab, middle-click closes a tab.
+
+### 5.2 Toolbar
+
+52 px band with 14 px left padding and 8 px right padding. Left, centre and
+right groups share free space (`flex_1`) so the pager stays centred in the
+window; groups never wrap.
+
+- **Left**: sidebar toggle (`raised_icon_button`, active when the sidebar is
+  open), divider, inline search field, divider, bookmark toggle (plain icon
+  button, active when the current page is bookmarked).
+- **Search field**: dark inset pill with magnifier, placeholder
+  `Search in document...`, and while active: clear `×` button, previous/next
+  hit steppers, and `n / m` count. Grows from 220 px to 320 px max when a query
+  is present.
+- **Centre**: `«` first, `‹` previous, page field, `/ total`, `›` next, `»`
+  last. Pager buttons are raised square-ish buttons; first/last use double
+  chevrons. The page field is an 64×34 inset field with a hairline border
+  (focus border `focus`) that turns into an editable digit field; the first
+  typed digit replaces the current page (`select-all` semantics), `Enter`
+  commits, `Esc` cancels.
+- **Right**: `−`, zoom pill (88×34 inset pill showing `NNN%` and a chevron,
+  opening the zoom menu below it), `+`, divider, copy-page-text (page icon),
+  fit-width, fit-page (both active-tinted while in that mode), focus mode,
+  fullscreen (plain icons), divider, More (`⋮`, plain icon). Focus mode uses
+  a four-corner focus mark and tooltip shortcut `Ctrl Shift F`.
+- **Zoom menu** (`deferred`, priority 20 so it paints above the canvas):
+  header `Zoom`, presets 50/75/100/125/150/200/300/400 %, divider, Fit width,
+  Fit page, divider, `Enter zoom…` (turns the zoom pill into an editable field
+  with the same replace-on-first-digit behaviour).
+- **More menu** (`deferred`, priority 20): page themes (Normal, Dim, Dark,
+  Sepia with active dot/wash under the `Page theme` header), Fit width, Fit
+  page, Copy page text, Bookmark this page / Remove bookmark, Focus mode,
+  Fullscreen, Open PDF…, Close tab — with shortcut hints.
+- **Responsive rules** (window width):
+  - `< 1160 px` (**compact**): search field collapses to an icon button,
+    bookmark toggle, copy, fit-width, fit-page, focus mode and fullscreen hide.
+    Search still expands when opened. Zoom controls stay.
+  - `< 880 px` (**minimal**): zoom controls (`−`, pill, `+`) hide as well; the
+    pager, sidebar toggle/search and More remain.
+
+### 5.3 Sidebar
+
+280 px default, resizable 196-340 px in both directions by dragging the 8 px
+handle centred on its right edge (an overlay above both sidebar and canvas, so
+the full strip is grabbable); dragging updates width and reflow live from the
+root pointer handler and persists on release. The page viewport reflows to fit
+(fit-width page stays fitted) and clamps at the min/max width.
+
+- **Header tiles**: icon over label, 52 px tall, equal thirds: Pages (grid),
+  Outline (list), Bookmarks (bookmark). The active tile has an `accent_dim`
+  rounded fill, `accent_text` icon and `ink` label; inactive tiles use `muted`.
+  A fourth **Search** tile (magnifier) appears in the header only while search
+  is open, and selecting it shows the results list. Closing search while on
+  the Search tile returns to Pages.
+- **Pages tab**: vertical thumbnail rail. Each thumbnail is 132 px wide with a
+  2 px frame (rounded 8 px) — `accent` border when current/selected, `hairline`
+  otherwise — and a centered page-number pill below it (min-width 28 px,
+  22 px tall, full radius; current badge `accent` with `accent_ink` text, others
+  `surface` with muted text). Clicking jumps to the page; the rail follows the
+  current page and scrolls with its own eased scrollbar hint; keyboard
+  `↑`/`↓` moves the selection and `Enter` jumps.
+- **Outline tab**: document outline rows (28 px) from the PDF; clicking jumps
+  to the destination.
+- **Bookmarks tab**: saved page bookmarks (28 px rows) for the active
+  document; clicking jumps, the toolbar bookmark button toggles the current
+  page. Empty state explains how to add one.
+- **Search tab**: result cards (56 px, rounded, padded; meta line `Page n` +
+  two snippet lines with ellipsis), hover/active wash, click selects the hit
+  and scrolls it into view. Empty/no-result states show status text.
+- Scrollable lists show a slim custom scrollbar on hover.
+
+### 5.4 Canvas and pages
+
+Canvas fills the remaining space with `canvas` colour. Pages are drawn as a
+single centred column with a 32 px gutter (`PAGE_GUTTER`) and 16 px page gaps (`PAGE_GAP`) between
+them; each page card has a `page_border` hairline and small radius. Rendering
+is fully lazy: visible pages only, background rasterizer threads, and bounded
+base/image caches. Tiles are keyed and rasterized at the exact effective scale
+(`layout.scale * DPR`, quantized only to millionths for the cache key) and
+drawn at their native pixel size with no tile overlap stretch, so texels map
+1:1 to device pixels after zoom settles (the old raster is shown scaled during
+the short zoom animation and debounce, then replaced by exact tiles). Zoom
+transitions ease the page scale and scroll anchor over 160 ms (100 ms for
+`Ctrl+wheel`, retargeting cleanly while input continues); fit-page transitions
+also glide the active page to the centre. While the new scale renders, the
+complete previous cached raster is layered beneath incoming exact tiles (with
+a 1 px overlap on resampled frames) so tile boundaries and grid changes never
+flash the page background. The custom scrollbar lives on the
+right edge (14 px hit strip, 5→8 px thumb, eased hover fade). Search hits are
+painted in amber (current hit stronger with an accent outline); text selection
+uses `selection`; links underline/get pointer cursor on hover and open an
+external-link confirmation dialog or jump internally (with `Alt+←` back).
+
+### 5.5 Status bar
+
+36 px band with top hairline. Left group: document icon + filename, divider,
+`Page n of m`, divider, magnifier + current zoom %. Right group: a small
+orange status dot + state text (`Ready`, plus the page theme when not Normal;
+shows an empty-like state for no document). Errors appear as a dismissible
+banner above the status bar rather than replacing it.
+
+### 5.6 Overlays and empty state
+
+- Dropdown menus and tooltips paint above chrome via `deferred` with high
+  z-priority; menus are dismissed by clicking elsewhere or choosing an item.
+- External links open a modal dialog showing the URL with Open / Cancel.
+- The empty state centres the orange app mark, **rPDF**, the line
+  "A quiet place to read PDFs.", "Drop a PDF here, or open one from disk.",
+  and an orange **Open a PDF** button (34 px tall) with `Ctrl O` hint. The
+  sidebar is hidden and the canvas accepts dropped files.
+- **Focus mode** is a windowed distraction-free view: the title bar (tabs,
+  drag region, window controls) stays, while the toolbar, sidebar, status bar
+  and scrollbar hide and the page uses the remaining window at full width
+  (height = window minus title bar). `Ctrl+Shift+F`, the toolbar focus button
+  and the More menu toggle it; `Esc` exits. It is distinct from OS fullscreen
+  and cannot be combined with it (entering fullscreen leaves focus mode).
+- **Fullscreen** hides the title bar, toolbar, sidebar, status bar and
+  scrollbar, leaving the page column alone on the `canvas` surface; `F11` or
+  the toolbar button toggles it and `Esc` exits.
+
+## 6. Behaviour notes
+
+- **Zoom**: fit-width by default, fit-page and fixed scales via the zoom menu
+  or `Ctrl+=` / `Ctrl+-` / `Ctrl+0`; `Ctrl+wheel` anchors at the pointer.
+  Every zoom change animates (160 ms ease-out, 100 ms for wheel; geometric
+  scale interpolation with a fixed pointer/centre anchor, retargeted from the
+  current frame when input repeats). Tile rasterization waits until the
+  transition settles, then re-rasterizes at the exact effective scale so text
+  stays crisp rather than blurred by zoom-bucket resampling. Resizing keeps fit
+  modes fitted.
+- **Sidebar resize**: dragging the centre-edge strip works both directions,
+  live, clamped to 196-340 px, and saves the width on release.
+- **Selection**: dragging over page text updates the highlight on every mouse
+  move (no release delay); copying puts plain text on the clipboard.
+- **Scroll**: eased wheel/trackpad scrolling driven by animation frames; page
+  jumps and thumbnail clicks use the same easing.
+- **Tabs**: each tab owns its document, page, zoom mode, scroll position, text
+  cache, search state and bookmarks view; opening a file appends a tab.
+- **Search**: live per-document index built lazily in the background, results
+  grow incrementally; `Ctrl+F` opens and focuses the inline field; `Esc`
+  closes and clears highlights; the sidebar Search tab lists results.
+- **Persistence**: `%APPDATA%\rpdf\state.json` stores the last document path,
+  page, zoom/fit mode, page theme, rail open state, sidebar width, active
+  sidebar mode and user bookmarks.
+- **Motion**: 120–180 ms ease for hover/focus/wash changes, eased scroll/rail
+  motion and eased zoom transitions; respect `cx.reduce_motion()` (snaps zoom
+  and eased scrolling to their targets).
+
+## 7. Status
+
+| Area | State |
 |---|---|
-| Scroll starts | chrome fades out over 180 ms after 400 ms of scrolling |
-| Scrolling stops | chrome returns after 900 ms idle |
-| Pointer within 56 px of the top edge | chrome returns immediately |
-| `Ctrl+O`, `Ctrl+F`, `Ctrl+B` | chrome returns for the duration of the action |
-| Pointer leaves the window | chrome hides after 1.2 s |
-
-Opacity transitions only — no sliding, no bounce. Hidden chrome must never
-block clicks: when faded it is also `pointer-events: none` equivalent.
-
-The pill is exempt: it stays, running from 88% opacity when the chrome is away
-to full strength when it is out.
-
-Two refinements the build needed:
-
-- While the rail or the search bar has **keyboard focus** the chrome stays up —
-  they are in use, not being read past. Scrolling the document (wheel over the
-  page) returns focus to the reader, and auto-hide resumes.
-- Opening or closing the rail (`Ctrl+B`, rail button) clears the scroll and
-  leave timers, so the chrome does not vanish under the action that opened it.
-
-## 7. Thumbnails rail
-
-- 180 px wide, glass, overlaying the left edge; toggled with `Ctrl+B` or the
-  three-bar rail button in the header (indigo when open).
-- Thumbnails are 132 px wide, rendered lazily at the display's device scale so
-  they stay crisp at 2×, one at a time so they never compete with the page the
-  reader is on.
-- Active page: indigo 2 px marker on the left edge + page number in `accent`.
-- Click scrolls that page to the top; the rail does not close on selection.
-- Wheel over the rail scrolls the rail, not the document; a 2 px position hint
-  on the rail's right edge keeps a long list oriented.
-- The rail follows the page being read once the document settles, but never
-  chases a long eased jump and never fights a manual rail scroll.
-- Keyboard: `Ctrl+B` focuses the rail, arrows move the selection, `Enter` jumps,
-  `Esc` returns focus to the page.
-- At most ~40 thumbnails are kept per tab, evicted by distance from the page
-  being read.
-- Empty state: no rail until a document is open.
-
-## 8. Search
-
-`Ctrl+F` opens a glass bar at the top-right of the canvas (over the page, not in
-the header). Behaviour:
-
-- Type → live results; the bar shows `4 / 27` with ‹ › steppers.
-- `Enter` / `Shift+Enter` cycle hits; each hit scrolls into view and is tinted
-  with `accent_soft`; the current hit gets a 2 px accent outline.
-- `Esc` closes and clears the tint.
-- Matching is case-insensitive by default, whole-word toggle deferred.
-- Requires text extraction from hayro (see risks).
-
-As built: a small `Device` in `text.rs` collects `hayro_interpret` glyph runs
-into per-character cells (page points, top-left origin), collapses gaps into
-synthetic spaces and orders cells into lines. One background extraction runs at
-a time per tab: visible pages first, then the rest of the document while a
-query is active; arriving pages fold into the open search incrementally, so a
-long book starts showing hits immediately instead of rescanning on every page.
-The query's whitespace matches any whitespace run, including line breaks, so a
-phrase can wrap across lines. Hits on visible pages are painted over the page
-card, current hit `border-2` `accent`; the bar's field supports the usual editing
-keys (`←`/`→`, `Home`/`End`, `Backspace`/`Delete`, `Ctrl+A`, `Ctrl+C`/`Ctrl+V`).
-Search is per-tab and recomputed when switching documents.
-
-## 9. Selection and copy
-
-Drag across text → selection painted with `accent_soft`; `Ctrl+C` copies the
-selected text with line breaks preserved, `Ctrl+A` selects the page, `Esc`
-clears. Double-click selects a word, triple-click a line. Selection is per page
-in v2 (no cross-page drag).
-
-As built: the selection is an inclusive pair of cell indices (anchor and
-focus) on one page, so dragging past the page edge clamps to the nearest line
-and character instead of jumping pages. Highlight boxes come from the same
-cell rectangles as search hits (`range_rects`, one box per touched line
-segment). Copying preserves line breaks and trims trailing spaces; clicking off
-text clears the selection. Each tab keeps its own selection.
-
-## 10. Zoom
-
-- `Ctrl+=` / `Ctrl+-` step 15%; `Ctrl+0` back to fit-width.
-- `Ctrl+wheel` zooms anchored at the cursor: the PDF point under the pointer
-  stays under the pointer. Notches use the same 15% step as the keyboard;
-  precise trackpad deltas zoom proportionally.
-- Header shows the effective percentage (100% = one CSS pixel per PDF point);
-  a click on it cycles fit-width → fit-page → 100%. Fit-page fits the tallest
-  page in the viewport and centres the page that was being read.
-- Fit-width and fit-page are modes, not one-off scales: resizing the window
-  keeps the page fitted. Stepping or wheeling switches to an explicit scale,
-  and `Ctrl+0` returns to fit-width.
-- Rendering stays lazy: only the visible pages re-rasterize at the new scale.
-
-## 11. Night reading
-
-One toggle (header moon icon, `Ctrl+Shift+D`) with **dim + warm**: page
-luminance multiplied to ~55%, hue shifted slightly warm, images included. Chrome
-is unaffected. Implemented as a raster post-process in `document.rs`, so the
-cached PNG already carries the treatment (toggling invalidates the cache).
-
-As built: channel scales are 0.60 red, 0.55 green and 0.46 blue, turning white
-paper into warm `#998C75` (about 55% luminance) while leaving black text black
-and alpha untouched, so embedded cover art and photos stay recognisable. Page
-and thumbnail caches are keyed by the night flag rather than purged: toggling
-mid-render never races a stale result into the wrong theme, toggling back is
-instant, and old entries are evicted by the existing distance-based limits.
-
-## 12. Persistence
-
-`%APPDATA%\rpdf\state.json`, written whenever the persisted state changes
-(document, page, zoom, rail or night) and again on a graceful quit:
-
-```json
-{ "path": "C:\\...\\book.pdf", "page": 8, "zoom": 1.0, "night": false, "rail": false }
-```
-
-`page` is 1-based, like the pill. `zoom` is the effective CSS pixels per PDF
-point when the reader is at an explicit scale, and the `fit` key is omitted.
-In fit-width or fit-page mode the file also carries `"fit": "width"` or
-`"fit": "page"` so the mode is restored at the current window size rather
-than frozen at an old pixel scale. Writing goes through a temporary file so
-a crash mid-write cannot truncate the state.
-
-Restoring: the app reopens that file at that page and zoom mode, with the rail
-and night switch as they were. Explicit files on the command line take
-priority over the saved session. If the saved file is gone, the empty state
-appears silently. Last document only — no recents list in v2, no tabs.
-
-## 13. Build order
-
-| Stage | Scope | Done when | Status |
-|---|---|---|---|
-| **A. Visual system** | glass tokens, Geist applied everywhere, header + pill restyled, accent, acrylic backdrop, motion constants | every screen looks finished at 1× and 125% DPI | built |
-| **B. Chrome + rail** | auto-hide behaviour, glass header, thumbnails rail, `Ctrl+B`, keyboard flow | scrolling hides chrome; rail scrubs a 862-page book smoothly | built |
-| **C. Zoom + state** | cursor-anchored zoom, fit-width/fit-page cycle, `state.json` | reopening restores page + zoom; wheel zoom holds the cursor anchored | built |
-| **D. Search + selection** | text extraction, search bar, hit cycling, selection, copy | `Ctrl+F` finds a phrase in the C book and copies a paragraph | built |
-| **E. Night reading** | dim+warm post-process, toggle, persistence | cover art stays recognisable in night mode | built |
-
-## 14. Risks
-
-- **Text extraction (D).** Resolved: `hayro_interpret::Device::show_glyph_run`
-  exposes positioned glyphs, enough for cells, search and selection without a
-  second parser. Known limits: ligatures and multi-codepoint glyphs expand in
-  place, Type 3 fonts use a heuristic advance, and text without a Unicode
-  mapping (some scanned or subset PDFs) extracts nothing and is skipped
-  silently by search and selection.
-- **Acrylic backdrop.** Needs Windows 11 build 22621+; the build machine is
-  26100. Must degrade cleanly on older builds.
-- **Thumbnail memory.** 862 pages × ~34 KB PNG at 0.18 scale is ~29 MB if all
-  thumbnails are kept; the rail must evict by distance from the viewport, and
-  hold at most ~40.
-- **Auto-hide discoverability.** A hidden header hides Open/zoom. Mitigation:
-  the pill stays, and `Ctrl+O` / `Ctrl+F` always work.
+| Design tokens + dark/light palettes | built |
+| Title bar (tabs, badges, window controls) | built |
+| Toolbar, inline search, zoom menu, More menu | built |
+| Sidebar tiles, thumbnails, outline, bookmarks, search results | built |
+| Status bar, dialogs, error banner, empty state | built |
+| Responsive compact/minimal toolbar | built |
+| Fullscreen presentation mode (`F11` / toolbar / `Esc`) | built |
+| Windowed focus mode (`Ctrl+Shift+F` / toolbar / More / `Esc`) | built |
+| Crisp exact-scale tiling, smooth animated zoom, live two-way sidebar resize | built |
+| Text search, selection, links, page themes, bookmarks, persistence | built |
+| Tests (`cargo test`) | see `PLAN.md` |

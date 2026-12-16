@@ -6,31 +6,20 @@ A minimal, modern PDF reader in Rust, built with [GPUI](https://gpui.rs) and [ha
 
 No WebView, no bundled Chromium, no system PDF libraries — just a native GPU-rendered window and a pure-Rust PDF rasterizer.
 
+![rPDF redesign](docs/design/rpdf-redesign.png)
+
 ## Status
 
-A native PDF reader: opens PDFs in tabs, renders pages continuously with lazy background rasterization, fit-width zoom, keyboard navigation, a frameless window whose header is the title bar, and light/dark palettes that follow the OS.
+A native, dark-first PDF reader built around a single quiet window:
 
-Stage B adds the reading chrome: the glass header and thumbnail rail fade away
-while you read and return on intent, and the rail renders page thumbnails
-lazily to scrub a long document.
+- **Title bar** — app mark and wordmark, document tabs with a PDF badge, `+` to open another file, and native caption buttons.
+- **Toolbar** - sidebar toggle, inline search field, page bookmark, centred page pager, zoom controls with a preset dropdown, copy-page-text, fit-width / fit-page, focus mode, fullscreen and a **More** menu.
+- **Sidebar** - icon-over-label tiles for **Pages**, **Outline** and **Bookmarks** (plus **Search** while a search is active). The thumbnail rail selects with an orange frame and page badge; the sidebar is keyboard navigable, resizable in both directions (196-340 px, live reflow, persisted) by dragging its right edge.
+- **Canvas** - continuous vertical scrolling with lazy background rasterization, smooth animated cursor-anchored zoom (shortcuts, presets, fit modes and `Ctrl+wheel`), tile-based rendering at the exact effective scale (1:1 device pixels for crisp text), text selection and copy, search highlights, page links and page themes (Normal, Dim, Dark, Sepia).
+- **Focus mode** - a windowed distraction-free view that hides the toolbar, sidebar, status bar and scrollbar while keeping the title bar and normal window frame; toggle with `Ctrl+Shift+F`, the toolbar button or the More menu, and exit with `Esc`.
+- **Status bar** - filename, page position, zoom, and the current page theme.
 
-Stage C adds cursor-anchored `Ctrl+wheel` zoom, fit-width / fit-page / 100%
-cycling on the zoom percentage, and last-document persistence in
-`%APPDATA%\rpdf\state.json` (page, zoom mode, rail and night switch).
-
-Stage D adds text search and selection: `Ctrl+F` opens a live search bar over
-the canvas, hits are tinted and the current one outlined, drag or click to
-select text on a page, and `Ctrl+C` copies it with line breaks preserved. Text
-is extracted lazily in the background from hayro glyph runs, so a long book
-starts reporting hits while later pages are still being indexed.
-
-Stage E adds night reading: the header moon or `Ctrl+Shift+D` dims and warms
-rendered pages and thumbnails (channel scales 0.60 / 0.55 / 0.46) while leaving
-the chrome untouched; the choice is saved with the last document.
-
-The v2 direction — soft glass chrome, bundled Geist, thumbnails rail, search,
-selection, night reading — is specified in [DESIGN.md](DESIGN.md); the longer
-roadmap lives in [PLAN.md](PLAN.md).
+The interface follows a dark-first orange-on-black system with a matching warm light palette when the OS is in light mode. Everything is driven by tokens in [`src/theme.rs`](src/theme.rs); no mock controls or hard-coded chrome.
 
 ## Run
 
@@ -38,8 +27,7 @@ roadmap lives in [PLAN.md](PLAN.md).
 cargo run                      # or: cargo run -- path/to/file.pdf
 ```
 
-Then press `Ctrl+O` (or click **Open**) and pick a PDF. Every document opens in
-its own tab; `cargo run -- a.pdf b.pdf` opens both at launch.
+Press `Ctrl+O` (or click **Open a PDF** / `+` in the title bar) and pick a PDF. Every document opens in its own tab; `cargo run -- a.pdf b.pdf` opens both at launch.
 
 > **Windows builds.** This project builds with either the MSVC or the GNU Rust
 > toolchain. On machines without the Visual C++ build tools, install the MinGW
@@ -57,31 +45,37 @@ its own tab; `cargo run -- a.pdf b.pdf` opens both at launch.
 
 | Key | Action |
 |---|---|
-| `Ctrl+O`, `Ctrl+T` | Open a PDF in a new tab |
+| `Ctrl+O`, `Ctrl+T`, `+` button | Open a PDF in a new tab |
 | `Ctrl+W` | Close the current tab |
 | `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next / previous tab |
 | `←` / `→`, `↑` / `↓` | Previous / next page |
-| `Ctrl+=`, `Ctrl+-` | Zoom in / out (15% steps) |
-| `Ctrl+wheel` | Zoom anchored at the pointer |
-| Click the zoom percentage | Cycle fit-width → fit-page → 100% |
+| `Page Up`, `Page Down`, `Home`, `End` | Previous / next / first / last page |
+| `Ctrl+=`, `Ctrl+-` | Zoom in / out (15% steps, eased animation) |
+| `Ctrl+wheel` | Zoom anchored at the pointer (eased, retargets while scrolling) |
 | `Ctrl+0` | Fit width |
+| Zoom dropdown | Presets 50–400%, Fit width, Fit page, Enter zoom… |
 | Wheel | Smooth scroll (eased, trackpads included) |
-| Scrollbar drag | Scrub the document directly |
-| Scrollbar track click | Jump to that position, animated |
-| `Ctrl+B` | Open / close the thumbnails rail (and focus it) |
-| `Ctrl+Shift+D` | Toggle night reading (or click the moon in the header) |
-| `↑` / `↓` in the rail | Move the thumbnail selection |
-| `Enter` in the rail | Jump to the selected page |
-| `Esc` in the rail | Return focus to the page |
-| `Ctrl+F` | Open / focus search |
-| `Enter`, `Shift+Enter` | Next / previous search hit (also `↑` / `↓`) |
+| Scrollbar drag / track click | Scrub the document directly |
+| `Ctrl+B` | Open / close the sidebar (and focus it) |
+| `Ctrl+D` | Toggle a bookmark on the current page |
+| `Ctrl+Shift+D` | Cycle the page theme (Normal → Dim → Dark → Sepia) |
+| `Ctrl+Shift+F` | Toggle windowed focus mode (chrome hidden, title bar kept) |
+| `F11` | Toggle presentation fullscreen (all chrome hidden) |
+| `Alt+←` | Return to the page before a link jump |
+| `↑` / `↓` in the sidebar | Move the page selection |
+| `Enter` in the sidebar | Jump to the selected page |
+| `Esc` in the sidebar | Return focus to the page |
+| `Ctrl+F` | Open / focus inline search |
+| `Enter`, `Shift+Enter` (or `↑` / `↓`) in search | Next / previous hit |
 | `Esc` in search | Close search and clear highlights |
-| Drag on a page | Select text |
-| Double / triple click | Select a word / line |
+| Drag / double / triple click on a page | Select text |
 | `Ctrl+C` | Copy the selection |
 | `Ctrl+A` | Select all text on the current page |
-| `Esc` in the reader | Clear the selection (or close search) |
-| Move to the top edge | Bring the hidden header and rail back |
+| `Esc` in the reader | Exit fullscreen or focus mode, close search, or clear the selection |
+
+The page field accepts a number and jumps on `Enter` (first digit replaces the
+shown page). `Enter zoom…` in the zoom dropdown accepts a custom percentage the
+same way.
 
 ## Stack
 
@@ -93,18 +87,34 @@ its own tab; `cargo run -- a.pdf b.pdf` opens both at launch.
 
 ```
 src/
-├── main.rs        entry point
-├── app.rs         window setup
-├── platform.rs    Windows window polish (no system outline)
-├── state.rs       last-document persistence (%APPDATA%\rpdf\state.json)
-├── theme.rs       light/dark palette
-├── document.rs    PDF open, background page rendering, night tint
-├── text.rs        glyph-run text extraction, search index, selection model
-└── ui/reader.rs   reader view, layout, actions
+├── main.rs              entry point
+├── app.rs               window setup and font registration
+├── platform.rs          Windows window polish (no system outline)
+├── state.rs             last-document persistence (%APPDATA%\rpdf\state.json)
+├── theme.rs             design tokens + dark/light palettes
+├── document.rs          PDF open, background page/tile/thumbnail rendering, page themes
+├── text.rs              glyph-run text extraction, search index, selection model
+└── ui/
+    ├── mod.rs
+    ├── layout.rs        page geometry, viewport and chrome measurements
+    └── reader/
+        ├── mod.rs       ReaderView state, actions, render entry
+        ├── render.rs    frame composition and overlays
+        ├── titlebar.rs  window title bar, tabs, window controls
+        ├── toolbar.rs   toolbar, zoom dropdown, More menu
+        ├── sidebar.rs   Pages/Outline/Bookmarks/Search panels, resize handle
+        ├── statusbar.rs bottom status bar
+        ├── canvas.rs    page virtualizer, rendering, scrollbar, links
+        ├── search.rs    inline search field and hit index
+        ├── dialogs.rs   external-link and error dialogs
+        ├── input.rs     keyboard handlers and field editing
+        ├── chrome.rs    shared buttons, tooltips, focus helpers
+        └── icons.rs     embedded SVG icon set
 
 assets/
-└── fonts/         Geist 400/500/600 + OFL licence
+├── fonts/               Geist 400/500/600 + OFL licence
+└── icons/               24 px SVG icon set (stroke follows currentColor)
 tools/
-├── setup.ps1      rebuilds the fxc shim
-└── fxc-shim/      `fxc.exe` replacement for machines without the Windows SDK
+├── setup.ps1            rebuilds the fxc shim
+└── fxc-shim/            `fxc.exe` replacement for machines without the Windows SDK
 ```

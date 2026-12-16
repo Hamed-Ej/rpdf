@@ -13,6 +13,11 @@ hayro = "0.10"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Raw pixel uploads into GPUI: gpui's RenderImage is built from an `image::Frame`.
+image = { version = "0.25", default-features = false }
+smallvec = "1"
+# Async bridge from the tile worker threads back to the GPUI task.
+async-channel = "2.5"
 
 # Lets the window blend into the app's own title bar on Windows 11: see src/platform.rs.
 [target.'cfg(windows)'.dependencies]

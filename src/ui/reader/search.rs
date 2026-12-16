@@ -1,0 +1,744 @@
+use super::chrome::{caret_bar, step_button};
+use super::icons::Icon;
+use super::*;
+
+impl ReaderView {
+    /// Queue the next page whose text is missing: the nearest unextracted page
+    /// in the visible slice first, and, while a search is open, every other
+    /// page afterwards (starting at the page being read and wrapping around).
+    pub(super) fn request_texts(&mut self, first: usize, last: usize, cx: &mut Context<Self>) {
+        let active = self.active;
+        let search_wants_all = self.search.open && !self.search.query.is_empty();
+        let Some(tab) = self.tabs.get(active) else {
+            return;
+        };
+        if tab.text_in_flight.is_some() {
+            return;
+        }
+        let current = tab.page;
+        let mut candidate: Option<(usize, usize)> = None;
+        for index in first..=last {
+            if index >= tab.doc.page_count()
+                || tab.texts.contains_key(&index)
+                || tab.text_failed.contains(&index)
+            {
+                continue;
+            }
+            let distance = index.abs_diff(current);
+            if candidate.is_none_or(|(_, other)| distance < other) {
+                candidate = Some((index, distance));
+            }
+        }
+        // Visible pages already have text, or none are left: keep prefetching
+        // the rest in the background so selection and search can start
+        // instantly. Search extracts every page; reading stays local to the
+        // current page so a huge document does not spin the CPU.
+        if candidate.is_none() {
+            let count = tab.doc.page_count();
+            let radius = if search_wants_all { count } else { 4 };
+            for offset in 0..count {
+                let index = if search_wants_all {
+                    (current + offset) % count
+                } else {
+                    offset
+                };
+                if index.abs_diff(current) > radius {
+                    continue;
+                }
+                if tab.texts.contains_key(&index) || tab.text_failed.contains(&index) {
+                    continue;
+                }
+                if candidate.is_none_or(|(_, other)| index.abs_diff(current) < other) {
+                    candidate = Some((index, index.abs_diff(current)));
+                }
+            }
+        }
+        if let Some((index, _)) = candidate {
+            self.request_text(index, cx);
+        }
+    }
+
+    fn request_text(&mut self, index: usize, cx: &mut Context<Self>) {
+        let active = self.active;
+        let Some(tab) = self.tabs.get_mut(active) else {
+            return;
+        };
+        if tab.text_in_flight.is_some()
+            || tab.texts.contains_key(&index)
+            || tab.text_failed.contains(&index)
+        {
+            return;
+        }
+        tab.text_in_flight = Some(index);
+        let tab_id = tab.id;
+        let doc = tab.doc.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { doc.extract_text(index) });
+
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                let Some(position) = this.tabs.iter().position(|tab| tab.id == tab_id) else {
+                    return;
+                };
+                {
+                    let tab = &mut this.tabs[position];
+                    if tab.text_in_flight == Some(index) {
+                        tab.text_in_flight = None;
+                    }
+                    match result {
+                        Ok(text) => {
+                            tab.texts.insert(index, Arc::new(text));
+                        }
+                        Err(_) => {
+                            tab.text_failed.insert(index);
+                        }
+                    }
+                }
+                if this
+                    .tabs
+                    .get(this.active)
+                    .is_some_and(|tab| tab.id == tab_id)
+                {
+                    this.fold_search_page(tab_id, index, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Fold a newly extracted page into the active search results, keeping the
+    /// current hit pointing at the same match and jumping to the first hit if
+    /// there was none before.
+    fn fold_search_page(&mut self, tab_id: u64, page: usize, cx: &mut Context<Self>) {
+        if !self.search.open
+            || self.search.query.is_empty()
+            || self.search.tab_id != tab_id
+            || self.search.scanned_query != self.search.query
+            || self.search.scanned_options != self.search.options
+            || self.search.scanned.contains(&page)
+        {
+            return;
+        }
+        let found = match self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| tab.texts.get(&page))
+        {
+            Some(text) => text.find_options(&self.search.query, self.search.options),
+            None => Vec::new(),
+        };
+        self.search.scanned.insert(page);
+        let count = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| tab.doc.page_count())
+            .unwrap_or(1);
+        let jump = if found.is_empty() {
+            None
+        } else {
+            let previous = self
+                .search
+                .current
+                .and_then(|index| self.search.hits.get(index))
+                .copied();
+            let mut added = false;
+            for (start, end) in found {
+                let hit = SearchHit { page, start, end };
+                let at = self
+                    .search
+                    .hits
+                    .partition_point(|other| (other.page, other.start) < (hit.page, hit.start));
+                self.search.hits.insert(at, hit);
+                added = true;
+            }
+            if !added {
+                None
+            } else {
+                match previous {
+                    Some(previous) => {
+                        if let Some(index) =
+                            self.search.hits.iter().position(|hit| *hit == previous)
+                        {
+                            self.search.current = Some(index);
+                        }
+                        None
+                    }
+                    None => {
+                        self.search.current = Some(0);
+                        self.search.hits.first().copied()
+                    }
+                }
+            }
+        };
+        if self.tabs.iter().find(|tab| tab.id == tab_id).is_some()
+            && self.search.scanned.len() >= count
+        {
+            // Scanning finished; nothing extra to request.
+        }
+        if let Some(hit) = jump {
+            let _ = cx;
+            self.scroll_to_hit(hit, cx);
+        }
+    }
+
+    pub(super) fn reset_search(&mut self) {
+        self.search = SearchState::default();
+    }
+
+    pub(super) fn search_config_matches(&self) -> bool {
+        self.search.scanned_query == self.search.query
+            && self.search.scanned_options == self.search.options
+    }
+
+    /// Recompute hits for the active tab from whatever page text is available.
+    fn refresh_search(&mut self) {
+        self.search.hits.clear();
+        self.search.current = None;
+        self.search.scanned.clear();
+        self.search.scanned_query = self.search.query.clone();
+        self.search.scanned_options = self.search.options;
+        let Some(tab) = self.tabs.get(self.active) else {
+            self.search.tab_id = 0;
+            return;
+        };
+        self.search.tab_id = tab.id;
+        if self.search.query.is_empty() {
+            return;
+        }
+        let mut hits = Vec::new();
+        let mut scanned = HashSet::new();
+        for (page, text) in &tab.texts {
+            for (start, end) in text.find_options(&self.search.query, self.search.options) {
+                hits.push(SearchHit {
+                    page: *page,
+                    start,
+                    end,
+                });
+            }
+            scanned.insert(*page);
+        }
+        for page in &tab.text_failed {
+            scanned.insert(*page);
+        }
+        hits.sort_by_key(|hit| (hit.page, hit.start));
+        self.search.scanned = scanned;
+        self.search.hits = hits;
+        if !self.search.hits.is_empty() {
+            self.search.current = Some(0);
+        }
+    }
+
+    pub(super) fn search_refresh_for_active(&mut self, jump: bool, cx: &mut Context<Self>) {
+        if !self.search.open {
+            return;
+        }
+        self.refresh_search();
+        if jump
+            && let Some(hit) = self
+                .search
+                .current
+                .and_then(|index| self.search.hits.get(index))
+                .copied()
+        {
+            self.scroll_to_hit(hit, cx);
+        }
+    }
+
+    /// Bring a hit comfortably into view, but leave the viewport alone if it is
+    /// already fully visible, so stepping through hits on one page is calm.
+    pub(super) fn scroll_to_hit(&mut self, hit: SearchHit, cx: &mut Context<Self>) {
+        let width = self.viewport_w;
+        let height = self.viewport_h;
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        self.settle_zoom(width, height);
+        let active = self.active;
+        let Some(tab) = self.tabs.get(active) else {
+            return;
+        };
+        if tab.id != self.search.tab_id {
+            return;
+        }
+        let Some(text) = tab.texts.get(&hit.page).cloned() else {
+            return;
+        };
+        let rects = text.range_rects(hit.start, hit.end);
+        let Some(rect) = union_rect(&rects) else {
+            return;
+        };
+        let layout = tab.compute_layout(width, height);
+        let Some(page) = layout.page_rect(hit.page) else {
+            return;
+        };
+        let y0 = page.top + rect[1] * layout.scale;
+        let y1 = page.top + rect[3] * layout.scale;
+        let current = tab.target;
+        if y0 >= current + 24.0 && y1 <= current + height - 24.0 {
+            return;
+        }
+        let max = (layout.total_h - height).max(0.0);
+        let desired = ((y0 + y1) * 0.5 - height * 0.5).clamp(0.0, max);
+        let tab = &mut self.tabs[active];
+        tab.target = desired;
+        self.scroll_tau = WHEEL_TAU;
+        self.start_scrolling(cx);
+    }
+
+    fn search_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (w, h) = self.canvas_size(window);
+        self.viewport_w = w;
+        self.viewport_h = h;
+        self.refresh_search();
+        if let Some(hit) = self
+            .search
+            .current
+            .and_then(|index| self.search.hits.get(index))
+            .copied()
+        {
+            self.scroll_to_hit(hit, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_search_case(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.options.case_sensitive = !self.search.options.case_sensitive;
+        window.focus(&self.search_focus, cx);
+        self.search_changed(window, cx);
+    }
+
+    fn toggle_search_whole_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.options.whole_word = !self.search.options.whole_word;
+        window.focus(&self.search_focus, cx);
+        self.search_changed(window, cx);
+    }
+
+    pub(super) fn search_open(&mut self, _: &SearchOpen, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        if self.fullscreen {
+            self.set_fullscreen(false, window, cx);
+        }
+        if self.focus_mode {
+            self.set_focus_mode(false, window, cx);
+        }
+        let already_open = self.search.open;
+        if already_open {
+            self.search.select_all = !self.search.query.is_empty();
+        } else {
+            self.search = SearchState {
+                open: true,
+                tab_id: self.tabs[self.active].id,
+                ..SearchState::default()
+            };
+        }
+        window.focus(&self.search_focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.search.open && self.search.query.is_empty() {
+            return;
+        }
+        self.reset_search();
+        if self.sidebar_tab == SidebarTab::Search {
+            self.sidebar_tab = SidebarTab::Pages;
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(super) fn search_dismiss(&mut self, _: &SearchDismiss, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_search(window, cx);
+    }
+
+    pub(super) fn search_next(&mut self, _: &SearchNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.search_step(1, cx);
+    }
+
+    pub(super) fn search_prev(&mut self, _: &SearchPrev, _: &mut Window, cx: &mut Context<Self>) {
+        self.search_step(-1, cx);
+    }
+
+    fn search_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.search.hits.len();
+        if len == 0 {
+            return;
+        }
+        let next = match self.search.current {
+            Some(index) => (index as isize + delta).rem_euclid(len as isize) as usize,
+            None if delta >= 0 => 0,
+            None => len - 1,
+        };
+        self.search.current = Some(next);
+        let hit = self.search.hits[next];
+        self.scroll_to_hit(hit, cx);
+        cx.notify();
+    }
+
+    pub(super) fn search_backspace(
+        &mut self,
+        _: &SearchBackspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search.select_all {
+            self.search.query.clear();
+            self.search.caret = 0;
+            self.search.select_all = false;
+            self.search_changed(window, cx);
+            return;
+        }
+        if self.search.caret == 0 {
+            return;
+        }
+        let start = prev_char_boundary(&self.search.query, self.search.caret);
+        self.search.query.replace_range(start..self.search.caret, "");
+        self.search.caret = start;
+        self.search_changed(window, cx);
+    }
+
+    pub(super) fn search_delete(&mut self, _: &SearchDelete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.select_all {
+            self.search.query.clear();
+            self.search.caret = 0;
+            self.search.select_all = false;
+            self.search_changed(window, cx);
+            return;
+        }
+        if self.search.caret >= self.search.query.len() {
+            return;
+        }
+        let end = next_char_boundary(&self.search.query, self.search.caret);
+        self.search.query.replace_range(self.search.caret..end, "");
+        self.search_changed(window, cx);
+    }
+
+    pub(super) fn search_left(&mut self, _: &SearchLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.search.select_all = false;
+        self.search.caret = prev_char_boundary(&self.search.query, self.search.caret);
+        cx.notify();
+    }
+
+    pub(super) fn search_right(&mut self, _: &SearchRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.search.select_all = false;
+        self.search.caret = next_char_boundary(&self.search.query, self.search.caret);
+        cx.notify();
+    }
+
+    pub(super) fn search_home(&mut self, _: &SearchHome, _: &mut Window, cx: &mut Context<Self>) {
+        self.search.select_all = false;
+        self.search.caret = 0;
+        cx.notify();
+    }
+
+    pub(super) fn search_end(&mut self, _: &SearchEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.search.select_all = false;
+        self.search.caret = self.search.query.len();
+        cx.notify();
+    }
+
+    pub(super) fn search_select_all(&mut self, _: &SearchSelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.search.query.is_empty() {
+            self.search.select_all = true;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn search_copy(&mut self, _: &SearchCopy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.search.select_all && !self.search.query.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.search.query.clone()));
+        }
+    }
+
+    pub(super) fn search_paste(&mut self, _: &SearchPaste, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let Some(text) = item.text() else {
+            return;
+        };
+        let clean: String = text
+            .chars()
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        if clean.is_empty() {
+            return;
+        }
+        if self.search.select_all {
+            self.search.query.clear();
+            self.search.caret = 0;
+            self.search.select_all = false;
+        }
+        let at = floor_char_boundary(&self.search.query, self.search.caret);
+        self.search.query.insert_str(at, &clean);
+        self.search.caret = at + clean.len();
+        self.search_changed(window, cx);
+    }
+
+    fn search_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.control
+            || keystroke.modifiers.alt
+            || keystroke.modifiers.platform
+            || keystroke.modifiers.function
+        {
+            return;
+        }
+        let Some(text) = keystroke.key_char.as_deref() else {
+            return;
+        };
+        let clean: String = text.chars().filter(|ch| !ch.is_control()).collect();
+        if clean.is_empty() {
+            return;
+        }
+        if self.search.select_all {
+            self.search.query.clear();
+            self.search.caret = 0;
+            self.search.select_all = false;
+        }
+        let at = floor_char_boundary(&self.search.query, self.search.caret);
+        self.search.query.insert_str(at, &clean);
+        self.search.caret = at + clean.len();
+        self.search_changed(window, cx);
+        cx.stop_propagation();
+    }
+
+    /// The floating search field at the top-right of the canvas.
+    pub(super) fn search_bar(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let focused = self.search_focus.is_focused(window);
+        let query = &self.search.query;
+        let select_all = self.search.select_all && !query.is_empty();
+        let caret = floor_char_boundary(query, self.search.caret);
+        let (before, after) = if select_all {
+            ("", "")
+        } else {
+            (&query[..caret], &query[caret..])
+        };
+
+        let input = div()
+            .flex()
+            .items_center()
+            .flex_1()
+            .min_w(px(56.0))
+            .overflow_hidden()
+            .text_size(px(theme::TEXT_LABEL))
+            .text_color(theme.ink)
+            .when(query.is_empty(), |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .when(focused, |this| this.child(caret_bar(theme)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .text_color(theme.muted)
+                                .child("Search in document..."),
+                        ),
+                )
+            })
+            .when(!query.is_empty() && select_all, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .rounded(px(3.0))
+                        .bg(theme.accent_soft)
+                        .px(px(2.0))
+                        .child(query.clone()),
+                )
+            })
+            .when(!query.is_empty() && !select_all, |this| {
+                this.when(!before.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(before.to_string()),
+                    )
+                })
+                .when(focused, |this| this.child(caret_bar(theme)))
+                .when(!after.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(after.to_string()),
+                    )
+                })
+            });
+
+        let total = self.search.hits.len();
+        let current = self.search.current;
+        let has_query = !query.is_empty();
+        let page_count = self
+            .tabs
+            .get(self.active)
+            .map(|tab| tab.doc.page_count())
+            .unwrap_or(0);
+        let scanning = !query.is_empty()
+            && self.search.tab_id == self.tabs.get(self.active).map(|tab| tab.id).unwrap_or(0)
+            && self.search_config_matches()
+            && self.search.scanned.len() < page_count;
+        let count = (!query.is_empty()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .flex_none()
+                .text_size(px(theme::TEXT_CAPTION))
+                .font_features(tabular_numerals())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_color(if current.is_some() {
+                                    theme.search_accent
+                                } else {
+                                    theme.muted
+                                })
+                                .child(format!("{}", current.map(|i| i + 1).unwrap_or(0))),
+                        )
+                        .child(div().text_color(theme.muted).child("of"))
+                        .child(div().text_color(theme.muted).child(format!("{total}"))),
+                )
+                .when(scanning, |this| {
+                    this.child(
+                        div()
+                            .text_color(theme.muted)
+                            .child(format!(
+                                "· {}/{}",
+                                self.search.scanned.len().min(page_count),
+                                page_count
+                            )),
+                    )
+                })
+        });
+
+        let case_on = self.search.options.case_sensitive;
+        let word_on = self.search.options.whole_word;
+        let toggle = |id: &'static str, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(20.0))
+                .min_w(px(22.0))
+                .px(px(5.0))
+                .flex_none()
+                .rounded(px(5.0))
+                .text_size(px(theme::TEXT_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if on { theme.accent } else { theme.muted })
+                .when(on, |this| this.bg(theme.accent_soft))
+                .cursor_pointer()
+                .hover(move |style| style.bg(theme.hover).text_color(theme.ink))
+                .child(label)
+        };
+
+        let can_step = total > 0;
+        let prev = step_button(
+            "search-prev",
+            Icon::ChevronLeft,
+            can_step,
+            theme,
+            cx.listener(|this, _, window, cx| this.search_prev(&SearchPrev, window, cx)),
+        );
+        let next = step_button(
+            "search-next",
+            Icon::ChevronRight,
+            can_step,
+            theme,
+            cx.listener(|this, _, window, cx| this.search_next(&SearchNext, window, cx)),
+        );
+        let close = div()
+            .id("search-close")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(18.0))
+            .flex_none()
+            .rounded_full()
+            .text_size(px(10.0))
+            .text_color(theme.muted)
+            .cursor_pointer()
+            .hover(move |style| style.bg(theme.hover).text_color(theme.ink))
+            .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx)))
+            .child(Icon::element(Icon::Close, theme::ICON_SIZE_SMALL, theme.muted));
+
+        let case_button = toggle("search-case", "Aa", case_on)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_search_case(window, cx)));
+        let word_button = toggle("search-word", "ab", word_on)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_search_whole_word(window, cx)));
+
+        div()
+            .id("search-bar")
+            .key_context("Search")
+            .track_focus(&self.search_focus)
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(theme::CONTROL_H))
+            .flex_1()
+            .min_w(px(112.0))
+            .max_w(px(if has_query { 320.0 } else { 220.0 }))
+            .pl(px(theme::SPACE_3))
+            .pr(px(theme::SPACE_2))
+            .rounded_full()
+            .bg(theme.surface)
+            .border_1()
+            .border_color(if focused {
+                theme.accent
+            } else {
+                theme.hairline
+            })
+            .hover(move |style| style.border_color(theme.hairline))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    if !this.search.open {
+                        let tab_id = this.tabs.get(this.active).map(|tab| tab.id).unwrap_or(0);
+                        this.search = SearchState {
+                            open: true,
+                            tab_id,
+                            ..SearchState::default()
+                        };
+                    }
+                    window.focus(&this.search_focus, cx);
+                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(Self::search_key_down))
+            .child(Icon::element(Icon::Search, 16.0, theme.muted))
+            .child(input)
+            .when(has_query, |this| {
+                this.child(case_button)
+                    .child(word_button)
+                    .children(count)
+                    .child(prev)
+                    .child(next)
+            })
+            .when(has_query || focused, |this| this.child(close))
+            .into_any_element()
+    }
+}
