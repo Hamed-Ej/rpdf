@@ -25,6 +25,8 @@ powershell -ExecutionPolicy Bypass -File tools\setup.ps1
 
 ## Notes
 
-- Requires the .NET SDK (10+) and Windows 10 or newer.
+- The committed `fxc.exe` requires the .NET 10 runtime; rebuilding it with
+  `tools/setup.ps1` requires the .NET SDK 10+.
+- Requires Windows 10 or newer.
 - Compiles to `*_4_1` profiles only, which is all GPUI needs.
 - Warnings are forwarded to stderr, exactly like `fxc`.

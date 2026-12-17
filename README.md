@@ -46,8 +46,10 @@ Press `Ctrl+O` (or click **Open a PDF** / `+` in the title bar) and pick a PDF, 
 > GPUI's D3D11 renderer also compiles HLSL at build time with the Windows SDK's
 > `fxc.exe`, and the SDK is a multi-gigabyte, admin-only install. `tools/bin/fxc.exe`
 > is a small shim that drives the shader compiler Windows already ships, and
-> `.cargo/config.toml` points `GPUI_FXC_PATH` at it, so no SDK is needed. Rebuild
-> the shim with `tools/setup.ps1` (needs the .NET SDK 10+) if it ever goes stale.
+> `.cargo/config.toml` points `GPUI_FXC_PATH` at it, so no SDK is needed. The
+> prebuilt shim needs the .NET 10 runtime; rebuild it with `tools/setup.ps1`
+> (needs the .NET SDK 10+) if it ever goes stale, or export `GPUI_FXC_PATH` to
+> your own `fxc.exe`.
 
 ### Shortcuts
 
