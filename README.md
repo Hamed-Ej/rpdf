@@ -17,7 +17,7 @@ Just a GPU-rendered native window and a pure-Rust PDF rasterizer.
 
 </div>
 
-![rPDF interface](docs/design/rpdf-redesign.png)
+![rPDF reading a PDF in the dark theme](docs/screenshot.png)
 
 ## Overview
 
@@ -175,8 +175,10 @@ assets/
 ├── icon.ico             multi-resolution Windows app icon
 ├── icon.rc              Windows icon resource script
 └── icons/               24 px SVG icon set (stroke follows currentColor)
-docs/design/
-└── rpdf-redesign.png    reference mock
+docs/
+├── screenshot.png       application screenshot used in this README
+└── design/
+    └── rpdf-redesign.png  reference mock
 installer/
 └── rpdf.iss             Inno Setup installer script
 tools/
