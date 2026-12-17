@@ -6,7 +6,12 @@
 ;   ISCC.exe installer\rpdf.iss
 
 #define AppName "rPDF"
-#define AppVersion "0.0.1"
+#ifndef AppVersion
+  #define AppVersion "0.0.1"
+#endif
+#ifndef AppVersionNumeric
+  #define AppVersionNumeric "0.0.1.0"
+#endif
 #define AppPublisher "hamed"
 #define AppExe "rpdf.exe"
 #define ProjectRoot ".."
@@ -34,7 +39,7 @@ OutputDir={#ProjectRoot}\dist
 OutputBaseFilename={#AppName}-Setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
-VersionInfoVersion=0.0.1.0
+VersionInfoVersion={#AppVersionNumeric}
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription={#AppName} Setup
 VersionInfoProductName={#AppName}

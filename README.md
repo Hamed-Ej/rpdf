@@ -6,7 +6,8 @@
 
 **A fast, minimal, native PDF reader for Windows — built in Rust.**
 
-![Version](https://img.shields.io/badge/version-0.0.1-FC7A1A?style=flat-square)
+[![CI](https://github.com/Hamed-Ej/rpdf/actions/workflows/ci.yml/badge.svg)](https://github.com/Hamed-Ej/rpdf/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Hamed-Ej/rpdf?style=flat-square&color=FC7A1A&label=release)](https://github.com/Hamed-Ej/rpdf/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2B-0078D6?style=flat-square&logo=windows&logoColor=white)](#installation)
 [![Rust](https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white)](#tech-stack)
 [![GPUI](https://img.shields.io/badge/UI-GPUI-FC7A1A?style=flat-square)](https://gpui.rs)
@@ -45,7 +46,7 @@ The interface follows a dark-first orange-on-black design system with a matching
 
 ### Option 1 — Windows Installer
 
-Download **`rPDF-Setup-0.0.1.exe`** from the repository's **Releases** page and run it.
+Download **`rPDF-Setup-0.0.1.exe`** from the [latest release](https://github.com/Hamed-Ej/rpdf/releases/latest) and run it.
 
 - Installs per-user to `%LOCALAPPDATA%\Programs\rPDF` — no administrator prompt required.
 - Adds a **Start Menu** shortcut and an optional **Desktop** shortcut.
@@ -78,6 +79,18 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 ```
 
 This produces `dist\rPDF-Setup-0.0.1.exe`. If `ISCC.exe` is not on `PATH` or in a standard install location, set `ISCC_PATH`.
+
+### Automated releases
+
+- **CI** runs on every push and pull request: formatting, Clippy with warnings denied, tests, and a release build.
+- **Release** runs when a `v*` tag is pushed (or manually via **Actions → Release**). It validates the tag against `Cargo.toml`, builds the executable and installer, generates `SHA256SUMS.txt`, and publishes a GitHub Release with the installer, standalone executable, checksums, and release notes from `docs/releases/<tag>.md`.
+
+To cut a release, update the version in `Cargo.toml`, add `docs/releases/vX.Y.Z.md`, commit, then tag and push:
+
+```powershell
+git tag v0.0.1
+git push origin v0.0.1
+```
 
 > **Windows build notes**
 >
@@ -143,6 +156,9 @@ The page field accepts a number and jumps on `Enter` (the first digit replaces t
 ## Project Structure
 
 ```text
+.github/workflows/
+├── ci.yml               formatting, Clippy, tests and release build
+└── release.yml          tag-driven installer build and GitHub Release
 build.rs                 embeds the Windows application icon resource
 src/
 ├── main.rs              entry point
@@ -177,6 +193,8 @@ assets/
 └── icons/               24 px SVG icon set (stroke follows currentColor)
 docs/
 ├── screenshot.png       application screenshot used in this README
+├── releases/
+│   └── v0.0.1.md        release notes for v0.0.1
 └── design/
     └── rpdf-redesign.png  reference mock
 installer/

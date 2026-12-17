@@ -179,6 +179,7 @@ See [DESIGN.md](DESIGN.md) for the full system and reference mock.
 ### M5 - Finish
 - [x] Custom application icon embedded in the Windows executable (Explorer, taskbar, Alt-Tab and window class).
 - [x] Release packaging: per-user Inno Setup installer with Start Menu shortcut, optional desktop shortcut, App Paths entry and uninstaller.
+- [x] GitHub Actions CI and tag-driven release pipeline publishing the installer, standalone executable, checksums and release notes.
 - [ ] Password-protected PDFs (`Pdf::new_with_password`).
 - [ ] Presentation/two-page spreads and per-document tab restore.
 - [ ] Accessibility pass (roles/labels on controls, focus rings).

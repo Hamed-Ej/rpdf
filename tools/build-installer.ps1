@@ -5,12 +5,26 @@
 #
 #   $env:ISCC_PATH = 'C:\path\to\ISCC.exe'
 #   powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
+#
+# The package version comes from Cargo.toml.
 
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
+    $cargo = Get-Content (Join-Path $root 'Cargo.toml') -Raw
+    $match = [regex]::Match($cargo, '(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"')
+    if (-not $match.Success) {
+        throw 'Could not read the package version from Cargo.toml'
+    }
+    $version = $match.Groups[1].Value
+    $numeric = [regex]::Match($version, '^(\d+)\.(\d+)\.(\d+)')
+    if (-not $numeric.Success) {
+        throw "Cargo.toml version '$version' is not a three-part version"
+    }
+    $numericVersion = "$($numeric.Groups[1].Value).$($numeric.Groups[2].Value).$($numeric.Groups[3].Value).0"
+
     cargo build --release
     if ($LASTEXITCODE -ne 0) {
         throw 'cargo build --release failed'
@@ -36,7 +50,7 @@ try {
     }
 
     New-Item -ItemType Directory -Force -Path (Join-Path $root 'dist') | Out-Null
-    & $iscc (Join-Path $root 'installer\rpdf.iss')
+    & $iscc "/DAppVersion=$version" "/DAppVersionNumeric=$numericVersion" (Join-Path $root 'installer\rpdf.iss')
     if ($LASTEXITCODE -ne 0) {
         throw 'Inno Setup compilation failed'
     }
