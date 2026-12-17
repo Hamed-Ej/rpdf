@@ -76,7 +76,11 @@ impl ReaderView {
                 .cursor_pointer()
                 .hover(move |style| style.bg(theme.hover).text_color(theme.ink))
                 .active(move |style| style.bg(theme.pressed))
-                .child(Icon::element(Icon::Plus, theme::ICON_SIZE_SMALL, theme.muted)),
+                .child(Icon::element(
+                    Icon::Plus,
+                    theme::ICON_SIZE_SMALL,
+                    theme.muted,
+                )),
             "Open a PDF",
             Some("Ctrl O"),
             theme,
@@ -102,7 +106,7 @@ impl ReaderView {
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             )
-            .child(self.window_controls(theme))
+            .child(self.window_controls(theme, window))
             .into_any_element()
     }
 
@@ -199,7 +203,12 @@ impl ReaderView {
         with_tooltip(chip, full_path, None, theme).into_any_element()
     }
 
-    fn window_controls(&self, theme: Theme) -> AnyElement {
+    fn window_controls(&self, theme: Theme, window: &Window) -> AnyElement {
+        let (max_icon, max_label) = if window.is_maximized() {
+            (Icon::Restore, "Restore")
+        } else {
+            (Icon::Maximize, "Maximize")
+        };
         div()
             .flex()
             .items_center()
@@ -209,18 +218,21 @@ impl ReaderView {
                 "win-min",
                 Icon::Minimize,
                 WindowControlArea::Min,
+                "Minimize",
                 theme,
             ))
             .child(caption_button(
                 "win-max",
-                Icon::Maximize,
+                max_icon,
                 WindowControlArea::Max,
+                max_label,
                 theme,
             ))
             .child(caption_button(
                 "win-close",
                 Icon::Close,
                 WindowControlArea::Close,
+                "Close",
                 theme,
             ))
             .into_any_element()
@@ -233,6 +245,7 @@ fn caption_button(
     id: &'static str,
     icon: Icon,
     area: WindowControlArea,
+    label: &'static str,
     theme: Theme,
 ) -> AnyElement {
     let is_close = matches!(area, WindowControlArea::Close);
@@ -248,17 +261,13 @@ fn caption_button(
         .window_control_area(area)
         .hover(move |style| {
             if is_close {
-                style.bg(theme.caption_close_hover).text_color(rgb(0xffffff))
+                style
+                    .bg(theme.caption_close_hover)
+                    .text_color(rgb(0xffffff))
             } else {
                 style.bg(theme.hover).text_color(theme.ink)
             }
         })
         .child(Icon::element(icon, 12.0, theme.muted));
-    let label = match area {
-        WindowControlArea::Min => "Minimize",
-        WindowControlArea::Max => "Maximize",
-        WindowControlArea::Close => "Close",
-        WindowControlArea::Drag => "",
-    };
     with_tooltip_delay(el, label, theme, Duration::from_millis(0)).into_any_element()
 }

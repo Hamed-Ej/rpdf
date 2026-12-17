@@ -37,6 +37,7 @@ icon_data!(MORE, "more.svg");
 icon_data!(X, "x.svg");
 icon_data!(MINUS_WINDOW, "minus-window.svg");
 icon_data!(SQUARE, "square.svg");
+icon_data!(RESTORE, "restore.svg");
 icon_data!(FOLDER_OPEN, "folder-open.svg");
 
 /// One of the built-in chrome icons.
@@ -65,10 +66,11 @@ pub enum Icon {
     Close,
     Minimize,
     Maximize,
+    Restore,
     FolderOpen,
 }
 
-const ICONS: [(&str, &[u8]); 24] = [
+const ICONS: [(&str, &[u8]); 25] = [
     ("icons/book.svg", BOOK),
     ("icons/grid.svg", GRID),
     ("icons/list.svg", LIST),
@@ -92,6 +94,7 @@ const ICONS: [(&str, &[u8]); 24] = [
     ("icons/x.svg", X),
     ("icons/minus-window.svg", MINUS_WINDOW),
     ("icons/square.svg", SQUARE),
+    ("icons/restore.svg", RESTORE),
     ("icons/folder-open.svg", FOLDER_OPEN),
 ];
 
@@ -145,6 +148,7 @@ impl Icon {
             Self::Close => SharedString::new_static("icons/x.svg"),
             Self::Minimize => SharedString::new_static("icons/minus-window.svg"),
             Self::Maximize => SharedString::new_static("icons/square.svg"),
+            Self::Restore => SharedString::new_static("icons/restore.svg"),
             Self::FolderOpen => SharedString::new_static("icons/folder-open.svg"),
         }
     }

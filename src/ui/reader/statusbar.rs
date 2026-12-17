@@ -1,5 +1,5 @@
-//! Bottom status bar: document identity, page position, zoom level and a
-//! single live state indicator (ready, rendering or search progress).
+//! Bottom status bar: document identity, page position, zoom level and an
+//! optional live state indicator (rendering, search progress or page theme).
 
 use super::icons::Icon;
 use super::*;
@@ -31,9 +31,9 @@ impl ReaderView {
             .text_color(theme.muted)
             .child(Icon::element(Icon::FileText, 14.0, theme.muted));
 
-        let state = if self.search.open && !self.search.query.is_empty() {
+        let live = if self.search.open && !self.search.query.is_empty() {
             let scanning = self.search_config_matches() && self.search.scanned.len() < count;
-            if scanning {
+            Some(if scanning {
                 format!(
                     "Searching {}/{}",
                     self.search.scanned.len().min(count),
@@ -44,16 +44,17 @@ impl ReaderView {
             } else {
                 let cur = self.search.current.map(|i| i + 1).unwrap_or(0);
                 format!("{} of {} matches", cur, self.search.hits.len())
-            }
+            })
         } else if rendering > 0 {
-            "Rendering…".to_string()
+            Some("Rendering…".to_string())
         } else {
-            "Ready".to_string()
+            None
         };
-        let state = if mode == ReadingMode::Normal {
-            state
-        } else {
-            format!("{state} · {}", mode.label())
+        let state = match (live, mode == ReadingMode::Normal) {
+            (Some(live), true) => Some(live),
+            (Some(live), false) => Some(format!("{live} · {}", mode.label())),
+            (None, true) => None,
+            (None, false) => Some(mode.label().to_string()),
         };
 
         div()
@@ -139,22 +140,24 @@ impl ReaderView {
                     ),
             )
             .child(div().flex_1())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(theme::SPACE_2))
-                    .flex_none()
-                    .text_color(theme.muted)
-                    .child(
-                        div()
-                            .size(px(5.0))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(theme.accent),
-                    )
-                    .child(state),
-            )
+            .when_some(state, |this, state| {
+                this.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(theme::SPACE_2))
+                        .flex_none()
+                        .text_color(theme.muted)
+                        .child(
+                            div()
+                                .size(px(5.0))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(theme.accent),
+                        )
+                        .child(state),
+                )
+            })
             .into_any_element()
     }
 }

@@ -184,7 +184,11 @@ impl Selection {
 }
 
 /// Inclusive cell range on one page covered by a selection, if any.
-fn selection_range_on_page(selection: Selection, page: usize, cell_count: usize) -> Option<(u32, u32)> {
+fn selection_range_on_page(
+    selection: Selection,
+    page: usize,
+    cell_count: usize,
+) -> Option<(u32, u32)> {
     if cell_count == 0 || selection.is_empty() {
         return None;
     }
@@ -486,8 +490,7 @@ impl Tab {
             viewport_w,
             viewport_h,
         ));
-        *self.layout_cache.borrow_mut() =
-            Some((scale, viewport_w, viewport_h, layout.clone()));
+        *self.layout_cache.borrow_mut() = Some((scale, viewport_w, viewport_h, layout.clone()));
         layout
     }
 
@@ -771,7 +774,9 @@ impl RailLayout {
         if count == 0 {
             return (0, 0);
         }
-        let first_match = self.bottoms.partition_point(|&item_bottom| item_bottom < top);
+        let first_match = self
+            .bottoms
+            .partition_point(|&item_bottom| item_bottom < top);
         let first_scan = if first_match == count { 0 } else { first_match };
         let first = first_scan.saturating_sub(1);
         let last_match = self.tops.partition_point(|&item_top| item_top <= bottom);
@@ -879,6 +884,9 @@ pub struct ReaderView {
     reduce_motion: bool,
     /// Last tile-scheduling inputs, so idle frames skip rebuilding the set.
     schedule_key: Option<ScheduleKey>,
+    /// Re-renders the title bar when the window is maximized or restored.
+    window_bounds_subscription: Option<Subscription>,
+    window_maximized: bool,
 }
 
 impl ReaderView {
@@ -944,9 +952,7 @@ impl ReaderView {
             scrollbar: Scrollbar::default(),
             rail_open: saved.rail,
             sidebar_tab: SidebarTab::from_mode(saved.sidebar_mode),
-            rail_width: saved
-                .sidebar_width
-                .clamp(RAIL_MIN_W, RAIL_MAX_W),
+            rail_width: saved.sidebar_width.clamp(RAIL_MIN_W, RAIL_MAX_W),
             resizing_rail: None,
             rail_selection: None,
             rail_focus: cx.focus_handle(),
@@ -986,6 +992,8 @@ impl ReaderView {
             gpu_drops: Vec::new(),
             reduce_motion: false,
             schedule_key: None,
+            window_bounds_subscription: None,
+            window_maximized: false,
         };
 
         if initial_paths.is_empty() {

@@ -251,9 +251,8 @@ impl ReaderView {
                 theme::STATUSBAR_H
             };
             let window_size = window.bounds().size;
-            let over_chrome = x < rail_w
-                || y < self.chrome_top()
-                || y >= window_size.height.as_f32() - status_h;
+            let over_chrome =
+                x < rail_w || y < self.chrome_top() || y >= window_size.height.as_f32() - status_h;
             let (link, cursor) = if over_chrome {
                 (None, CursorStyle::Arrow)
             } else if let Some((page, px, py)) = self.page_point_at(x, y) {
@@ -262,9 +261,9 @@ impl ReaderView {
                     .tabs
                     .get(self.active)
                     .filter(|tab| {
-                        tab.doc.page_size(page).is_some_and(|(w, h)| {
-                            px >= 0.0 && px <= w && py >= 0.0 && py <= h
-                        })
+                        tab.doc
+                            .page_size(page)
+                            .is_some_and(|(w, h)| px >= 0.0 && px <= w && py >= 0.0 && py <= h)
                     })
                     .and_then(|tab| tab.texts.get(&page))
                     .and_then(|text| text.hit_test(px, py))
@@ -299,9 +298,8 @@ impl ReaderView {
         cx: &mut Context<Self>,
     ) {
         let resized = self.resizing_rail.take().is_some();
-        let ended = self.scrollbar.grab.take().is_some()
-            | std::mem::take(&mut self.selecting)
-            | resized;
+        let ended =
+            self.scrollbar.grab.take().is_some() | std::mem::take(&mut self.selecting) | resized;
         self.drag_pointer = None;
         if resized {
             self.persist_state();
@@ -322,6 +320,24 @@ impl ReaderView {
         let zoom = std::mem::take(&mut self.zoom_menu);
         if over || zoom {
             cx.notify();
+        }
+    }
+
+    /// Open PDFs dropped from the file manager onto the window as tabs.
+    pub(super) fn drop_files(
+        &mut self,
+        paths: &ExternalPaths,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files: Vec<PathBuf> = paths
+            .paths()
+            .iter()
+            .filter(|path| path.is_file())
+            .cloned()
+            .collect();
+        for path in files {
+            self.load(path, cx);
         }
     }
 
@@ -348,7 +364,12 @@ impl ReaderView {
 
     // ------------------------------------------------------------- selection
 
-    pub(super) fn copy_selection(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn copy_selection(
+        &mut self,
+        _: &CopySelection,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
@@ -459,7 +480,12 @@ impl ReaderView {
         }
     }
 
-    pub(super) fn first_page(&mut self, _: &FirstPage, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn first_page(
+        &mut self,
+        _: &FirstPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.scroll_to_page(0, window, cx);
         cx.notify();
     }
@@ -506,12 +532,7 @@ impl ReaderView {
     /// Enter or leave presentation fullscreen. Fullscreen hides every band of
     /// chrome and stretches the window over the display, so only the PDF page
     /// remains visible. Exiting restores the normal frame.
-    pub(super) fn set_fullscreen(
-        &mut self,
-        on: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn set_fullscreen(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.fullscreen == on {
             return;
         }
@@ -548,12 +569,7 @@ impl ReaderView {
     /// Enter or leave windowed focus mode. The window keeps its normal size
     /// and title bar, while the toolbar, sidebar, status bar and scrollbar are
     /// hidden so the page fills the rest of the window.
-    pub(super) fn set_focus_mode(
-        &mut self,
-        on: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn set_focus_mode(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_mode == on {
             return;
         }
@@ -605,7 +621,12 @@ impl ReaderView {
         self.toggle_bookmark(cx);
     }
 
-    pub(super) fn toggle_rail(&mut self, _: &ToggleRail, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_rail(
+        &mut self,
+        _: &ToggleRail,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.tabs.is_empty() || self.fullscreen || self.focus_mode {
             return;
         }
@@ -638,7 +659,12 @@ impl ReaderView {
 
     // ------------------------------------------------------------ page field
 
-    pub(super) fn pill_backspace(&mut self, _: &PillBackspace, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pill_backspace(
+        &mut self,
+        _: &PillBackspace,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.pill_fresh {
             self.pill_fresh = false;
             self.pill_edit = Some(String::new());
@@ -648,7 +674,12 @@ impl ReaderView {
         cx.notify();
     }
 
-    pub(super) fn pill_commit(&mut self, _: &PillCommit, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pill_commit(
+        &mut self,
+        _: &PillCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let edit = self.pill_edit.take();
         self.pill_fresh = false;
         window.focus(&self.focus_handle, cx);
@@ -675,7 +706,12 @@ impl ReaderView {
         cx.notify();
     }
 
-    pub(super) fn pill_cancel(&mut self, _: &PillCancel, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pill_cancel(
+        &mut self,
+        _: &PillCancel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.pill_edit = None;
         self.pill_fresh = false;
         window.focus(&self.focus_handle, cx);

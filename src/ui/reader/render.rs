@@ -17,6 +17,17 @@ impl Render for ReaderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::for_appearance(cx.window_appearance());
         self.reduce_motion = cx.reduce_motion();
+        if self.window_bounds_subscription.is_none() {
+            self.window_bounds_subscription =
+                Some(cx.observe_window_bounds(window, |this, window, cx| {
+                    let maximized = window.is_maximized();
+                    if this.window_maximized != maximized {
+                        this.window_maximized = maximized;
+                        cx.notify();
+                    }
+                }));
+        }
+        self.window_maximized = window.is_maximized();
         self.advance_motion(window);
 
         // Drain evicted GPU textures on the window that owns them.
@@ -126,7 +137,8 @@ impl Render for ReaderView {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::root_mouse_down))
             .on_mouse_move(cx.listener(Self::on_pointer_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release_drag))
-            .on_mouse_exit(cx.listener(Self::leave_window));
+            .on_mouse_exit(cx.listener(Self::leave_window))
+            .on_drop(cx.listener(Self::drop_files));
         if let Some(titlebar) = titlebar {
             root = root.child(titlebar);
         }
