@@ -178,7 +178,7 @@ See [DESIGN.md](DESIGN.md) for the full system and reference mock.
 
 ### M5 - Finish
 - [x] Custom application icon embedded in the Windows executable (Explorer, taskbar, Alt-Tab and window class).
-- [ ] Release packaging: installer bundle for Windows (later macOS/Linux).
+- [x] Release packaging: per-user Inno Setup installer with Start Menu shortcut, optional desktop shortcut, App Paths entry and uninstaller.
 - [ ] Password-protected PDFs (`Pdf::new_with_password`).
 - [ ] Presentation/two-page spreads and per-document tab restore.
 - [ ] Accessibility pass (roles/labels on controls, focus rings).
@@ -203,4 +203,5 @@ cargo build          # warning-free debug build
 cargo build --release
 cargo clippy --all-targets -- -D warnings
 cargo test
+powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1  # dist\rPDF-Setup-0.0.1.exe
 ```

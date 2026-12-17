@@ -51,6 +51,19 @@ Press `Ctrl+O` (or click **Open a PDF** / `+` in the title bar) and pick a PDF, 
 > (needs the .NET SDK 10+) if it ever goes stale, or export `GPUI_FXC_PATH` to
 > your own `fxc.exe`.
 
+## Install
+
+Build the Windows installer (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php);
+set `ISCC_PATH` if `ISCC.exe` is not on `PATH` or in a standard install location):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
+```
+
+This produces `dist\rPDF-Setup-0.0.1.exe`. It installs per-user into
+`%LOCALAPPDATA%\Programs\rPDF`, adds a Start Menu shortcut, an optional desktop
+shortcut, and an uninstaller in Windows Settings → Apps.
+
 ### Shortcuts
 
 | Key | Action |
@@ -130,9 +143,12 @@ assets/
 └── icons/               24 px SVG icon set (stroke follows currentColor)
 docs/design/
 └── rpdf-redesign.png    reference mock
+installer/
+└── rpdf.iss             Inno Setup installer script
 tools/
 ├── bin/fxc.exe          prebuilt shader-compiler shim
 ├── setup.ps1            rebuilds the fxc shim
+├── build-installer.ps1  builds release + dist\rPDF-Setup-0.0.1.exe
 └── fxc-shim/            `fxc.exe` replacement for machines without the Windows SDK
 sample.pdf               five-page demo document used by the tests
 ```
