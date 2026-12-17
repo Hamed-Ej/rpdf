@@ -5,6 +5,7 @@ edition = "2024"
 description = "A minimal, modern PDF reader built with GPUI"
 license = "MIT"
 authors = ["hamed"]
+readme = "README.md"
 
 [dependencies]
 gpui = "0.3"

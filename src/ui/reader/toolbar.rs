@@ -57,11 +57,13 @@ impl ReaderView {
                         BtnState::Disabled
                     },
                     theme,
-                    cx.listener(|this, _, window, cx| {
-                        this.toggle_rail(&ToggleRail, window, cx)
-                    }),
+                    cx.listener(|this, _, window, cx| this.toggle_rail(&ToggleRail, window, cx)),
                 ),
-                if rail_open { "Hide sidebar" } else { "Show sidebar" },
+                if rail_open {
+                    "Hide sidebar"
+                } else {
+                    "Show sidebar"
+                },
                 Some("Ctrl B"),
                 theme,
             ));
@@ -86,28 +88,26 @@ impl ReaderView {
                 ));
             }
             if !compact {
-                left = left
-                    .child(toolbar_divider(theme))
-                    .child(with_tooltip(
-                        icon_button(
-                            "toggle-bookmark",
-                            Icon::Bookmark,
-                            if bookmarked {
-                                BtnState::Active
-                            } else {
-                                BtnState::Idle
-                            },
-                            theme,
-                            cx.listener(|this, _, _, cx| this.toggle_bookmark(cx)),
-                        ),
+                left = left.child(toolbar_divider(theme)).child(with_tooltip(
+                    icon_button(
+                        "toggle-bookmark",
+                        Icon::Bookmark,
                         if bookmarked {
-                            "Remove bookmark"
+                            BtnState::Active
                         } else {
-                            "Bookmark this page"
+                            BtnState::Idle
                         },
-                        Some("Ctrl D"),
                         theme,
-                    ));
+                        cx.listener(|this, _, _, cx| this.toggle_bookmark(cx)),
+                    ),
+                    if bookmarked {
+                        "Remove bookmark"
+                    } else {
+                        "Bookmark this page"
+                    },
+                    Some("Ctrl D"),
+                    theme,
+                ));
             }
         }
 
@@ -135,9 +135,7 @@ impl ReaderView {
                             BtnState::Disabled
                         },
                         theme,
-                        cx.listener(|this, _, window, cx| {
-                            this.first_page(&FirstPage, window, cx)
-                        }),
+                        cx.listener(|this, _, window, cx| this.first_page(&FirstPage, window, cx)),
                     ),
                     "First page",
                     Some("Home"),
@@ -153,9 +151,7 @@ impl ReaderView {
                             BtnState::Disabled
                         },
                         theme,
-                        cx.listener(|this, _, window, cx| {
-                            this.prev_page(&PrevPage, window, cx)
-                        }),
+                        cx.listener(|this, _, window, cx| this.prev_page(&PrevPage, window, cx)),
                     ),
                     "Previous page",
                     Some("Page Up"),
@@ -181,9 +177,7 @@ impl ReaderView {
                             BtnState::Disabled
                         },
                         theme,
-                        cx.listener(|this, _, window, cx| {
-                            this.next_page(&NextPage, window, cx)
-                        }),
+                        cx.listener(|this, _, window, cx| this.next_page(&NextPage, window, cx)),
                     ),
                     "Next page",
                     Some("Page Down"),
@@ -199,9 +193,7 @@ impl ReaderView {
                             BtnState::Disabled
                         },
                         theme,
-                        cx.listener(|this, _, window, cx| {
-                            this.last_page(&LastPage, window, cx)
-                        }),
+                        cx.listener(|this, _, window, cx| this.last_page(&LastPage, window, cx)),
                     ),
                     "Last page",
                     Some("End"),
@@ -229,9 +221,7 @@ impl ReaderView {
                             Icon::Minus,
                             BtnState::Idle,
                             theme,
-                            cx.listener(|this, _, window, cx| {
-                                this.zoom_out(&ZoomOut, window, cx)
-                            }),
+                            cx.listener(|this, _, window, cx| this.zoom_out(&ZoomOut, window, cx)),
                         ),
                         "Zoom out",
                         Some("Ctrl -"),
@@ -244,9 +234,7 @@ impl ReaderView {
                             Icon::Plus,
                             BtnState::Idle,
                             theme,
-                            cx.listener(|this, _, window, cx| {
-                                this.zoom_in(&ZoomIn, window, cx)
-                            }),
+                            cx.listener(|this, _, window, cx| this.zoom_in(&ZoomIn, window, cx)),
                         ),
                         "Zoom in",
                         Some("Ctrl +"),
@@ -389,11 +377,7 @@ impl ReaderView {
                     cx.stop_propagation();
                     this.overflow_menu = false;
                     this.zoom_menu = false;
-                    let current = this
-                        .tabs
-                        .get(this.active)
-                        .map(|t| t.page + 1)
-                        .unwrap_or(1);
+                    let current = this.tabs.get(this.active).map(|t| t.page + 1).unwrap_or(1);
                     this.pill_edit = Some(current.to_string());
                     this.pill_fresh = true;
                     window.focus(&this.pill_focus, cx);
@@ -499,9 +483,7 @@ impl ReaderView {
         let fit_page = tab
             .map(|t| t.zoom_mode == ZoomMode::FitPage)
             .unwrap_or(false);
-        let fixed = tab
-            .map(|t| t.zoom_mode == ZoomMode::Fixed)
-            .unwrap_or(false);
+        let fixed = tab.map(|t| t.zoom_mode == ZoomMode::Fixed).unwrap_or(false);
 
         let item = |id: String,
                     label: &'static str,
@@ -535,9 +517,7 @@ impl ReaderView {
                         .w(px(10.0))
                         .flex_none()
                         .when(active, |this| {
-                            this.child(
-                                div().size(px(4.0)).rounded_full().bg(theme.accent),
-                            )
+                            this.child(div().size(px(4.0)).rounded_full().bg(theme.accent))
                         }),
                 )
                 .child(div().flex_1().child(label))
@@ -605,9 +585,7 @@ impl ReaderView {
                 "Fit page",
                 fit_page,
                 theme,
-                Rc::new(|this, window, cx| {
-                    this.set_zoom(ZoomMode::FitPage, 1.0, None, window, cx)
-                }),
+                Rc::new(|this, window, cx| this.set_zoom(ZoomMode::FitPage, 1.0, None, window, cx)),
             ))
             .child(menu_divider(theme))
             .child(item(
@@ -700,9 +678,7 @@ impl ReaderView {
                         .w(px(10.0))
                         .flex_none()
                         .when(active, |this| {
-                            this.child(
-                                div().size(px(4.0)).rounded_full().bg(theme.accent),
-                            )
+                            this.child(div().size(px(4.0)).rounded_full().bg(theme.accent))
                         }),
                 )
                 .child(div().flex_1().child(label))
@@ -765,9 +741,7 @@ impl ReaderView {
                 Some("Ctrl 0"),
                 false,
                 theme,
-                Rc::new(|this, window, cx| {
-                    this.fit_width_action(&FitWidthAction, window, cx)
-                }),
+                Rc::new(|this, window, cx| this.fit_width_action(&FitWidthAction, window, cx)),
             ))
             .child(item(
                 "more-fit-page",
@@ -775,9 +749,7 @@ impl ReaderView {
                 None,
                 false,
                 theme,
-                Rc::new(|this, window, cx| {
-                    this.fit_page_action(&FitPageAction, window, cx)
-                }),
+                Rc::new(|this, window, cx| this.fit_page_action(&FitPageAction, window, cx)),
             ))
             .child(item(
                 "more-copy-page-text",
@@ -806,9 +778,7 @@ impl ReaderView {
                 Some("Ctrl Shift F"),
                 false,
                 theme,
-                Rc::new(|this, window, cx| {
-                    this.toggle_focus_mode(&ToggleFocusMode, window, cx)
-                }),
+                Rc::new(|this, window, cx| this.toggle_focus_mode(&ToggleFocusMode, window, cx)),
             ))
             .child(item(
                 "more-fullscreen",
@@ -816,9 +786,7 @@ impl ReaderView {
                 Some("F11"),
                 false,
                 theme,
-                Rc::new(|this, window, cx| {
-                    this.toggle_fullscreen(&ToggleFullscreen, window, cx)
-                }),
+                Rc::new(|this, window, cx| this.toggle_fullscreen(&ToggleFullscreen, window, cx)),
             ))
             .child(item(
                 "more-open",

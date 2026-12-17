@@ -18,10 +18,8 @@ impl ReaderView {
             return None;
         }
         let width = self.rail_width;
-        let height = (window.bounds().size.height.as_f32()
-            - CHROME_TOP_H
-            - theme::STATUSBAR_H)
-            .max(120.0);
+        let height =
+            (window.bounds().size.height.as_f32() - CHROME_TOP_H - theme::STATUSBAR_H).max(120.0);
         self.rail_view = height;
 
         let header = self.sidebar_header(theme, cx);
@@ -290,30 +288,27 @@ impl ReaderView {
                                 cx.notify();
                             }))
                             .child(
-                                div()
-                                    .flex()
-                                    .justify_center()
-                                    .child(
-                                        div()
-                                            .w(px(thumb_w + 4.0))
-                                            .h(px(thumb_w * thumb_h / THUMB_W + 4.0))
-                                            .rounded(px(8.0))
-                                            .border_2()
-                                            .border_color(if is_current || is_selected {
-                                                theme.accent
-                                            } else {
-                                                theme.hairline
-                                            })
-                                            .overflow_hidden()
-                                            .bg(theme.paper)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .when(!is_current && !is_selected, |this| {
-                                                this.opacity(0.94)
-                                            })
-                                            .child(thumb),
-                                    ),
+                                div().flex().justify_center().child(
+                                    div()
+                                        .w(px(thumb_w + 4.0))
+                                        .h(px(thumb_w * thumb_h / THUMB_W + 4.0))
+                                        .rounded(px(8.0))
+                                        .border_2()
+                                        .border_color(if is_current || is_selected {
+                                            theme.accent
+                                        } else {
+                                            theme.hairline
+                                        })
+                                        .overflow_hidden()
+                                        .bg(theme.paper)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(!is_current && !is_selected, |this| {
+                                            this.opacity(0.94)
+                                        })
+                                        .child(thumb),
+                                ),
                             )
                             .child(
                                 div()
@@ -332,12 +327,10 @@ impl ReaderView {
                                             .px(px(8.0))
                                             .rounded_full()
                                             .when(is_current, |this| {
-                                                this.bg(theme.accent)
-                                                    .text_color(theme.accent_ink)
+                                                this.bg(theme.accent).text_color(theme.accent_ink)
                                             })
                                             .when(!is_current, |this| {
-                                                this.bg(theme.surface)
-                                                    .text_color(theme.muted)
+                                                this.bg(theme.surface).text_color(theme.muted)
                                             })
                                             .text_size(px(theme::TEXT_CAPTION))
                                             .font_features(tabular_numerals())
@@ -367,13 +360,7 @@ impl ReaderView {
             .into_any_element()
     }
 
-    fn rail_progress(
-        &self,
-        theme: Theme,
-        total: f32,
-        height: f32,
-        offset: f32,
-    ) -> AnyElement {
+    fn rail_progress(&self, theme: Theme, total: f32, height: f32, offset: f32) -> AnyElement {
         let max = (total - height).max(0.0);
         let progress = (total > height).then(|| {
             let track_h = (height - RAIL_TOP - RAIL_BOTTOM).max(1.0);
@@ -466,11 +453,7 @@ impl ReaderView {
                 .px(px(theme::SPACE_2))
                 .text_size(px(theme::TEXT_LABEL))
                 .text_color(if clickable {
-                    if is_current {
-                        theme.accent
-                    } else {
-                        theme.ink
-                    }
+                    if is_current { theme.accent } else { theme.ink }
                 } else {
                     theme.muted
                 })
@@ -599,7 +582,9 @@ impl ReaderView {
         let mut items: Vec<AnyElement> = Vec::new();
         for (index, bookmark) in bookmarks.iter().enumerate().take(last).skip(first) {
             let page_one_based = bookmark.page;
-            let page = page_one_based.saturating_sub(1).min(total_pages.saturating_sub(1));
+            let page = page_one_based
+                .saturating_sub(1)
+                .min(total_pages.saturating_sub(1));
             let top = RAIL_TOP + index as f32 * BOOKMARK_ROW_H;
             let is_current = page == current;
             items.push(
@@ -710,7 +695,11 @@ impl ReaderView {
                 "Search the document with Ctrl+F."
             } else if self.search.tab_id == tab_id.unwrap_or(0)
                 && self.search.scanned.len()
-                    >= self.tabs.get(self.active).map(|t| t.doc.page_count()).unwrap_or(0)
+                    >= self
+                        .tabs
+                        .get(self.active)
+                        .map(|t| t.doc.page_count())
+                        .unwrap_or(0)
             {
                 "No results."
             } else {

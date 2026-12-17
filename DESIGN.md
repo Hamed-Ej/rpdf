@@ -32,7 +32,7 @@ The frame has four structural bands, each with one job:
 │ thumbs │                                                             │
 │        │                                                  scrollbar  │
 ├────────┴─────────────────────────────────────────────────────────────┤
-│ doc · Page n of m · zoom                                  Ready · …  │ status bar, 36 px
+│ doc · Page n of m · zoom                                           │ status bar, 36 px
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -113,8 +113,10 @@ Tokens in `src/theme.rs`:
 | `THUMB_W` / `THUMB_BADGE_H` | 132 / 22 | thumbnail and page badge |
 | `SPACE_1…6` | 4, 8, 12, 16, 20, 24 | 4 px spacing grid |
 
-Icons are a 24×24 stroke set in `assets/icons/`, embedded via `include_str!`
-and painted with `currentColor`, so tinting follows the token colour.
+Icons are a 24×24 stroke set in `assets/icons/`, embedded via `include_bytes!`
+and served through the app's `AssetSource` (`RpdfAssets`). They are painted as
+`svg().path(..)` with `currentColor`, so tinting follows the token colour and
+paint-time asset data is cached by path instead of copied every frame.
 
 ## 5. Components
 
@@ -129,9 +131,10 @@ and painted with `currentColor`, so tinting follows the token colour.
   text and a subtle hover. The tab strip scrolls horizontally when tabs
   overflow.
 - `+` opens a new tab through the native file picker.
-- Window caption buttons (minimise, maximise, close, 38 px wide) sit at the
-  right; the empty title bar area drags the window and double-clicks to
-  maximise.
+- Window caption buttons (minimise, maximise/restore, close, 38 px wide) sit
+  at the right; the maximise button switches to the restore glyph while the
+  window is maximised. The empty title bar area drags the window and
+  double-clicks to maximise.
 - With more than one tab, middle-click closes a tab.
 
 ### 5.2 Toolbar
@@ -230,9 +233,9 @@ external-link confirmation dialog or jump internally (with `Alt+←` back).
 
 36 px band with top hairline. Left group: document icon + filename, divider,
 `Page n of m`, divider, magnifier + current zoom %. Right group: a small
-orange status dot + state text (`Ready`, plus the page theme when not Normal;
-shows an empty-like state for no document). Errors appear as a dismissible
-banner above the status bar rather than replacing it.
+orange status dot + live state text while rendering or searching, plus the
+page theme when not Normal; the group is empty when idle in Normal. Errors
+appear as a dismissible banner above the status bar rather than replacing it.
 
 ### 5.6 Overlays and empty state
 

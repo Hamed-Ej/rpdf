@@ -17,7 +17,7 @@ A native, dark-first PDF reader built around a single quiet window:
 - **Sidebar** - icon-over-label tiles for **Pages**, **Outline** and **Bookmarks** (plus **Search** while a search is active). The thumbnail rail selects with an orange frame and page badge; the sidebar is keyboard navigable, resizable in both directions (196-340 px, live reflow, persisted) by dragging its right edge.
 - **Canvas** - continuous vertical scrolling with lazy background rasterization, smooth animated cursor-anchored zoom (shortcuts, presets, fit modes and `Ctrl+wheel`), tile-based rendering at the exact effective scale (1:1 device pixels for crisp text), text selection and copy, search highlights, page links and page themes (Normal, Dim, Dark, Sepia).
 - **Focus mode** - a windowed distraction-free view that hides the toolbar, sidebar, status bar and scrollbar while keeping the title bar and normal window frame; toggle with `Ctrl+Shift+F`, the toolbar button or the More menu, and exit with `Esc`.
-- **Status bar** - filename, page position, zoom, and the current page theme.
+- **Status bar** - filename, page position, zoom, live render/search state while active, and the current page theme when not Normal.
 
 The interface follows a dark-first orange-on-black system with a matching warm light palette when the OS is in light mode. Everything is driven by tokens in [`src/theme.rs`](src/theme.rs); no mock controls or hard-coded chrome.
 
@@ -35,7 +35,7 @@ The interface follows a dark-first orange-on-black system with a matching warm l
 cargo run                      # or: cargo run -- path/to/file.pdf
 ```
 
-Press `Ctrl+O` (or click **Open a PDF** / `+` in the title bar) and pick a PDF. Every document opens in its own tab; `cargo run -- a.pdf b.pdf` opens both at launch.
+Press `Ctrl+O` (or click **Open a PDF** / `+` in the title bar) and pick a PDF, or drag one or more PDFs from the file manager onto the window. Every document opens in its own tab; `cargo run -- a.pdf b.pdf` opens both at launch.
 
 > **Windows builds.** This project builds with either the MSVC or the GNU Rust
 > toolchain. On machines without the Visual C++ build tools, install the MinGW
@@ -121,8 +121,17 @@ src/
 
 assets/
 ├── fonts/               Geist 400/500/600 + OFL licence
+├── icon.svg             application mark
 └── icons/               24 px SVG icon set (stroke follows currentColor)
+docs/design/
+└── rpdf-redesign.png    reference mock
 tools/
+├── bin/fxc.exe          prebuilt shader-compiler shim
 ├── setup.ps1            rebuilds the fxc shim
 └── fxc-shim/            `fxc.exe` replacement for machines without the Windows SDK
+sample.pdf               five-page demo document used by the tests
 ```
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

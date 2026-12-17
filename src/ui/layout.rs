@@ -44,10 +44,7 @@ pub fn page_viewport(
         return (window_w.max(1.0), window_h.max(1.0));
     }
     if focus_mode {
-        return (
-            window_w.max(1.0),
-            (window_h - theme::TITLEBAR_H).max(160.0),
-        );
+        return (window_w.max(1.0), (window_h - theme::TITLEBAR_H).max(160.0));
     }
     let w = (window_w - if sidebar_open { sidebar_w } else { 0.0 }).max(200.0);
     let h = (window_h - chrome_top_h() - theme::STATUSBAR_H).max(160.0);
@@ -145,12 +142,7 @@ pub struct PageLayout {
 }
 
 impl PageLayout {
-    pub fn compute(
-        sizes: &[(f32, f32)],
-        scale: f32,
-        viewport_w: f32,
-        viewport_h: f32,
-    ) -> Self {
+    pub fn compute(sizes: &[(f32, f32)], scale: f32, viewport_w: f32, viewport_h: f32) -> Self {
         let mut pages = Vec::with_capacity(sizes.len());
         let mut cursor = PAGE_GUTTER;
         let mut max_x = 0.0_f32;
@@ -219,11 +211,12 @@ impl PageLayout {
     /// Page cards intersecting an arbitrary content rectangle (used for the
     /// one-tile render margin around the viewport).
     pub fn pages_in_y(&self, y0: f32, y1: f32) -> std::ops::Range<usize> {
-        let first = self.pages.partition_point(|page| page.top + page.height < y0);
+        let first = self
+            .pages
+            .partition_point(|page| page.top + page.height < y0);
         let last = self.pages.partition_point(|page| page.top <= y1);
         first..last.max(first)
     }
-
 }
 
 /// Scroll offsets (`offset_y`, `offset_x`) that place a normalised page point
@@ -329,7 +322,8 @@ mod tests {
         let point = offset + anchor;
         let page = before.page_at(point);
         let fraction = (point - before.pages[page].top) / before.pages[page].height;
-        let (new_offset, _) = zoom_anchor_offsets(&after, page, 0.5, fraction, 450.0, anchor, 800.0);
+        let (new_offset, _) =
+            zoom_anchor_offsets(&after, page, 0.5, fraction, 450.0, anchor, 800.0);
         let new_point = new_offset + anchor;
         let new_page = after.page_at(new_point);
         let new_fraction = (new_point - after.pages[new_page].top) / after.pages[new_page].height;
@@ -345,7 +339,8 @@ mod tests {
         let anchor = 200.0;
         let page = before.page_at(offset + anchor);
         let fraction = (offset + anchor - before.pages[page].top) / before.pages[page].height;
-        let (new_offset, _) = zoom_anchor_offsets(&after, page, 0.5, fraction, 450.0, anchor, 800.0);
+        let (new_offset, _) =
+            zoom_anchor_offsets(&after, page, 0.5, fraction, 450.0, anchor, 800.0);
         let new_page = after.page_at(new_offset + anchor);
         let new_fraction =
             (new_offset + anchor - after.pages[new_page].top) / after.pages[new_page].height;
@@ -354,8 +349,8 @@ mod tests {
 
         let (back, _) = zoom_anchor_offsets(&before, page, 0.5, fraction, 450.0, anchor, 800.0);
         let back_page = before.page_at(back + anchor);
-        let back_fraction = (back + anchor - before.pages[back_page].top)
-            / before.pages[back_page].height;
+        let back_fraction =
+            (back + anchor - before.pages[back_page].top) / before.pages[back_page].height;
         assert_eq!(back_page, page);
         assert!((fraction - back_fraction).abs() < 1e-5);
     }

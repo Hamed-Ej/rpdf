@@ -43,7 +43,9 @@ pub fn out_scale_from_micros(micros: u32) -> f32 {
 }
 
 pub fn dpr_milli(dpr: f32) -> u16 {
-    (dpr.max(0.1) * 1000.0).round().clamp(100.0, f32::from(u16::MAX)) as u16
+    (dpr.max(0.1) * 1000.0)
+        .round()
+        .clamp(100.0, f32::from(u16::MAX)) as u16
 }
 
 /// How a page is toned for reading. Light renders are cached once; the other
@@ -432,7 +434,12 @@ fn worker_loop(shared: Arc<PoolShared>) {
     }
 }
 
-type JobOutput = (RenderKind, ReadingMode, Option<Arc<TileBase>>, Arc<RenderImage>);
+type JobOutput = (
+    RenderKind,
+    ReadingMode,
+    Option<Arc<TileBase>>,
+    Arc<RenderImage>,
+);
 type JobError = (RenderKind, ReadingMode, String);
 
 fn execute(
@@ -661,10 +668,7 @@ fn decode_pdf_text(bytes: &[u8]) -> String {
     out
 }
 
-fn dest_first_item(
-    item: MaybeRef<Object<'_>>,
-    page_ids: &[ObjectIdentifier],
-) -> Option<usize> {
+fn dest_first_item(item: MaybeRef<Object<'_>>, page_ids: &[ObjectIdentifier]) -> Option<usize> {
     match item {
         MaybeRef::Ref(r) => page_ids.iter().position(|id| *id == r.into()),
         MaybeRef::NotRef(Object::Number(number)) => {
@@ -829,7 +833,8 @@ fn parse_page_links<'a>(
     let Some(annots) = page.raw().get::<Array<'a>>("Annots") else {
         return links;
     };
-    let transform = page.initial_transform(true).to_kurbo() * hayro::kurbo::Affine::scale(f64::from(unit));
+    let transform =
+        page.initial_transform(true).to_kurbo() * hayro::kurbo::Affine::scale(f64::from(unit));
     for item in annots.raw_iter() {
         let Some(obj) = resolve_object(pdf, item) else {
             continue;
@@ -920,11 +925,7 @@ fn parse_outline<'a>(
             } else {
                 None
             };
-            out.push(OutlineEntry {
-                title,
-                depth,
-                page,
-            });
+            out.push(OutlineEntry { title, depth, page });
             if let Some(first) = dict.get::<Object<'a>>("First") {
                 walk(Some(first), depth + 1, page_ids, named, out, seen);
             }
@@ -1198,6 +1199,10 @@ pub fn default_worker_count() -> u8 {
 mod tests {
     use super::*;
 
+    fn sample_pdf() -> PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sample.pdf")
+    }
+
     #[test]
     fn light_image_is_swizzled_into_bgra() {
         let base = TileBase {
@@ -1309,11 +1314,7 @@ mod tests {
 
     #[test]
     fn tile_grid_covers_the_whole_page() {
-        let path = std::env::temp_dir().join("opencode").join("rpdf-test.pdf");
-        if !path.exists() {
-            return;
-        }
-        let doc = Document::open(&path).unwrap();
+        let doc = Document::open(sample_pdf()).unwrap();
         assert!(doc.page_count() > 0);
         let out_scale = 2.0;
         let (cols, rows) = doc.tile_grid(0, out_scale);
@@ -1330,16 +1331,15 @@ mod tests {
             .unwrap();
         assert!(u32::from(tile.width) <= TILE_SIZE);
         assert!(tile.width as u32 == (full_w - last_x).min(TILE_SIZE));
-        assert_eq!(tile.rgba.len(), usize::from(tile.width) * usize::from(tile.height) * 4);
+        assert_eq!(
+            tile.rgba.len(),
+            usize::from(tile.width) * usize::from(tile.height) * 4
+        );
     }
 
     #[test]
     fn pool_derives_from_a_cached_base_without_rerasterizing() {
-        let path = std::env::temp_dir().join("opencode").join("rpdf-test.pdf");
-        if !path.exists() {
-            return;
-        }
-        let doc = Arc::new(Document::open(&path).unwrap());
+        let doc = Arc::new(Document::open(sample_pdf()).unwrap());
         let key = TileKey {
             page: 0,
             out_scale_micros: 1_000_000,
@@ -1347,10 +1347,7 @@ mod tests {
         };
         let mut pool = TilePool::new(1);
         let (generation, _) = pool.new_generation();
-        pool.set_wanted(&HashSet::from([(
-            RenderKind::Tile(key),
-            ReadingMode::Dark,
-        )]));
+        pool.set_wanted(&HashSet::from([(RenderKind::Tile(key), ReadingMode::Dark)]));
         assert!(pool.enqueue(
             0,
             RenderRequest {

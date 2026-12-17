@@ -26,34 +26,34 @@ pub fn run() {
     gpui_platform::application()
         .with_assets(crate::ui::reader::RpdfAssets)
         .run(move |cx: &mut App| {
-        register_fonts(cx);
+            register_fonts(cx);
 
-        let bounds = Bounds::centered(None, size(px(1180.0), px(860.0)), cx);
+            let bounds = Bounds::centered(None, size(px(1180.0), px(860.0)), cx);
 
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(720.0), px(520.0))),
-                // Acrylic behind the chrome; the canvas keeps it subtle.
-                window_background: WindowBackgroundAppearance::Blurred,
-                titlebar: Some(TitlebarOptions {
-                    title: Some("rpdf".into()),
-                    appears_transparent: true,
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(720.0), px(520.0))),
+                    // Acrylic behind the chrome; the canvas keeps it subtle.
+                    window_background: WindowBackgroundAppearance::Blurred,
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("rpdf".into()),
+                        appears_transparent: true,
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            },
-            move |window, cx| {
-                let view = cx.new(move |cx| ReaderView::new(cx, initial_paths));
-                let focus = view.read(cx).focus_handle().clone();
-                window.focus(&focus, cx);
-                view
-            },
-        )
-        .detach_and_log_err(cx);
+                },
+                move |window, cx| {
+                    let view = cx.new(move |cx| ReaderView::new(cx, initial_paths));
+                    let focus = view.read(cx).focus_handle().clone();
+                    window.focus(&focus, cx);
+                    view
+                },
+            )
+            .detach_and_log_err(cx);
 
-        cx.activate(true);
-        // The window exists now; drop the system outline around it.
-        crate::platform::hide_window_border("rpdf");
-    });
+            cx.activate(true);
+            // The window exists now; drop the system outline around it.
+            crate::platform::hide_window_border("rpdf");
+        });
 }

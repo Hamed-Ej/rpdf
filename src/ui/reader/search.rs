@@ -108,19 +108,12 @@ impl ReaderView {
                             tab.text_failed.insert(index);
                         }
                     }
-                    let visible = tab
-                        .live_layout
-                        .as_ref()
-                        .is_some_and(|layout| {
-                            layout
-                                .visible_range(tab.offset, layout.viewport_h)
-                                .contains(&index)
-                        });
-                    (
-                        this.active == position,
-                        visible,
-                        tab.selection.is_some(),
-                    )
+                    let visible = tab.live_layout.as_ref().is_some_and(|layout| {
+                        layout
+                            .visible_range(tab.offset, layout.viewport_h)
+                            .contains(&index)
+                    });
+                    (this.active == position, visible, tab.selection.is_some())
                 };
                 if !active {
                     return;
@@ -135,8 +128,7 @@ impl ReaderView {
                 let progress = searching
                     && (hits_added
                         || search.scanned.len().is_multiple_of(8)
-                        || search.scanned.len()
-                            >= this.tabs[position].doc.page_count());
+                        || search.scanned.len() >= this.tabs[position].doc.page_count());
                 if visible || has_selection || progress {
                     cx.notify();
                 }
@@ -189,8 +181,7 @@ impl ReaderView {
             self.search.hits.splice(at..at, new_hits);
             match previous {
                 Some(previous) => {
-                    if let Some(index) = self.search.hits.iter().position(|hit| *hit == previous)
-                    {
+                    if let Some(index) = self.search.hits.iter().position(|hit| *hit == previous) {
                         self.search.current = Some(index);
                     }
                     None
@@ -228,10 +219,8 @@ impl ReaderView {
         self.search.current = None;
         self.search.scanned.clear();
         self.search.scanned_query = self.search.query.clone();
-        self.search.normalized_query = crate::text::normalize_query(
-            &self.search.query,
-            self.search.options.case_sensitive,
-        );
+        self.search.normalized_query =
+            crate::text::normalize_query(&self.search.query, self.search.options.case_sensitive);
         self.search.scanned_options = self.search.options;
         let Some(tab) = self.tabs.get(self.active) else {
             self.search.tab_id = 0;
@@ -346,7 +335,12 @@ impl ReaderView {
         self.search_changed(window, cx);
     }
 
-    pub(super) fn search_open(&mut self, _: &SearchOpen, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn search_open(
+        &mut self,
+        _: &SearchOpen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.tabs.is_empty() {
             return;
         }
@@ -382,7 +376,12 @@ impl ReaderView {
         cx.notify();
     }
 
-    pub(super) fn search_dismiss(&mut self, _: &SearchDismiss, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn search_dismiss(
+        &mut self,
+        _: &SearchDismiss,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_search(window, cx);
     }
 
@@ -427,12 +426,19 @@ impl ReaderView {
             return;
         }
         let start = prev_char_boundary(&self.search.query, self.search.caret);
-        self.search.query.replace_range(start..self.search.caret, "");
+        self.search
+            .query
+            .replace_range(start..self.search.caret, "");
         self.search.caret = start;
         self.search_changed(window, cx);
     }
 
-    pub(super) fn search_delete(&mut self, _: &SearchDelete, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn search_delete(
+        &mut self,
+        _: &SearchDelete,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.search.select_all {
             self.search.query.clear();
             self.search.caret = 0;
@@ -472,7 +478,12 @@ impl ReaderView {
         cx.notify();
     }
 
-    pub(super) fn search_select_all(&mut self, _: &SearchSelectAll, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn search_select_all(
+        &mut self,
+        _: &SearchSelectAll,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.search.query.is_empty() {
             self.search.select_all = true;
             cx.notify();
@@ -485,7 +496,12 @@ impl ReaderView {
         }
     }
 
-    pub(super) fn search_paste(&mut self, _: &SearchPaste, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn search_paste(
+        &mut self,
+        _: &SearchPaste,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
@@ -544,7 +560,12 @@ impl ReaderView {
     }
 
     /// The floating search field at the top-right of the canvas.
-    pub(super) fn search_bar(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn search_bar(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let focused = self.search_focus.is_focused(window);
         let query = &self.search.query;
         let select_all = self.search.select_all && !query.is_empty();
@@ -648,15 +669,11 @@ impl ReaderView {
                         .child(div().text_color(theme.muted).child(format!("{total}"))),
                 )
                 .when(scanning, |this| {
-                    this.child(
-                        div()
-                            .text_color(theme.muted)
-                            .child(format!(
-                                "· {}/{}",
-                                self.search.scanned.len().min(page_count),
-                                page_count
-                            )),
-                    )
+                    this.child(div().text_color(theme.muted).child(format!(
+                        "· {}/{}",
+                        self.search.scanned.len().min(page_count),
+                        page_count
+                    )))
                 })
         });
 
@@ -710,7 +727,11 @@ impl ReaderView {
             .cursor_pointer()
             .hover(move |style| style.bg(theme.hover).text_color(theme.ink))
             .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx)))
-            .child(Icon::element(Icon::Close, theme::ICON_SIZE_SMALL, theme.muted));
+            .child(Icon::element(
+                Icon::Close,
+                theme::ICON_SIZE_SMALL,
+                theme.muted,
+            ));
 
         let case_button = toggle("search-case", "Aa", case_on)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_search_case(window, cx)));

@@ -1,7 +1,12 @@
 use super::*;
 
 impl ReaderView {
-    pub(super) fn scroll_to_page(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn scroll_to_page(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (width, height) = self.canvas_size(window);
         self.settle_zoom(width, height);
         let active = self.active;
@@ -25,7 +30,12 @@ impl ReaderView {
 
     /// Jump to a page reached through an internal link or outline entry,
     /// remembering where the reader was so Back can return.
-    pub(super) fn navigate_to(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn navigate_to(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let active = self.active;
         if let Some(tab) = self.tabs.get_mut(active) {
             let count = tab.doc.page_count();
@@ -191,8 +201,7 @@ impl ReaderView {
             tab.live_layout = Some(before);
         } else {
             tab.zoom_anim = None;
-            let (target, target_x) =
-                zoom_anchor_offsets(&after, page, fx, fy, to_x, to_y, height);
+            let (target, target_x) = zoom_anchor_offsets(&after, page, fx, fy, to_x, to_y, height);
             tab.content_height = after.total_h;
             tab.view_height = height;
             tab.target = target;
@@ -292,7 +301,12 @@ impl ReaderView {
         self.start_scrolling(cx);
     }
 
-    pub(super) fn on_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_wheel(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.rail_visible() && self.rail_focus.is_focused(window) {
             window.focus(&self.focus_handle, cx);
         }
@@ -345,8 +359,8 @@ impl ReaderView {
                     let amount = ((AUTO_SCROLL_EDGE - py) / AUTO_SCROLL_EDGE).clamp(0.0, 1.5);
                     delta = -AUTO_SCROLL_SPEED * dt * amount;
                 } else if py > height - AUTO_SCROLL_EDGE {
-                    let amount = ((py - (height - AUTO_SCROLL_EDGE)) / AUTO_SCROLL_EDGE)
-                        .clamp(0.0, 1.5);
+                    let amount =
+                        ((py - (height - AUTO_SCROLL_EDGE)) / AUTO_SCROLL_EDGE).clamp(0.0, 1.5);
                     delta = AUTO_SCROLL_SPEED * dt * amount;
                 }
                 if delta != 0.0 {
@@ -526,15 +540,30 @@ impl ReaderView {
         self.set_zoom(ZoomMode::Fixed, scale, None, window, cx);
     }
 
-    pub(super) fn reset_zoom(&mut self, _: &ResetZoom, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reset_zoom(
+        &mut self,
+        _: &ResetZoom,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.set_zoom(ZoomMode::FitWidth, 1.0, None, window, cx);
     }
 
-    pub(super) fn open_document(&mut self, _: &OpenDocument, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_document(
+        &mut self,
+        _: &OpenDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.pick_file(window, cx);
     }
 
-    pub(super) fn close_tab_action(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_tab_action(
+        &mut self,
+        _: &CloseTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_tab(self.active, cx);
         if self.tabs.is_empty() {
             window.focus(&self.focus_handle, cx);
@@ -607,8 +636,7 @@ impl ReaderView {
             tab.tile_scale = target_scale;
             tab.zoom_deadline = None;
         } else {
-            let current_out =
-                out_scale_micros(tab.tile_scale * (f32::from(tab.tile_dpr) / 1000.0));
+            let current_out = out_scale_micros(tab.tile_scale * (f32::from(tab.tile_dpr) / 1000.0));
             if tab.zoom_anim.is_some() {
                 // Keep the old raster for the whole transition; the debounce
                 // starts once the visual scale has settled.
@@ -629,9 +657,7 @@ impl ReaderView {
             }
         }
 
-        let out_micros = out_scale_micros(
-            tab.tile_scale * (f32::from(tab.tile_dpr) / 1000.0),
-        );
+        let out_micros = out_scale_micros(tab.tile_scale * (f32::from(tab.tile_dpr) / 1000.0));
         let out_scale = out_scale_from_micros(out_micros);
         let vp_w = layout.viewport_w;
         let vp_h = layout.viewport_h;
@@ -649,11 +675,7 @@ impl ReaderView {
         let vis = layout.visible_range(view_y0, vp_h);
         let exp = layout.pages_in_y(exp_y0, exp_y1);
         let start = exp.start.saturating_sub(1).min(vis.start);
-        let end = exp
-            .end
-            .max((vis.end + 1).min(count))
-            .min(count)
-            .max(start);
+        let end = exp.end.max((vis.end + 1).min(count)).min(count).max(start);
 
         for page_index in start..end {
             let Some(page) = layout.page_rect(page_index) else {
@@ -680,8 +702,7 @@ impl ReaderView {
                 continue;
             }
             let tx0 = (((rx0 - page.x) / tile_css).floor() as i64).clamp(0, cols_i - 1) as u16;
-            let tx1 =
-                ((((rx1 - page.x) / tile_css).ceil() as i64) - 1).clamp(0, cols_i - 1) as u16;
+            let tx1 = ((((rx1 - page.x) / tile_css).ceil() as i64) - 1).clamp(0, cols_i - 1) as u16;
             let ty0 = (((ry0 - page.top) / tile_css).floor() as i64).clamp(0, rows_i - 1) as u16;
             let ty1 =
                 ((((ry1 - page.top) / tile_css).ceil() as i64) - 1).clamp(0, rows_i - 1) as u16;
@@ -730,8 +751,8 @@ impl ReaderView {
                     .tops
                     .partition_point(|&top| top < view_top)
                     .saturating_sub(1);
-                let last = (rl.tops.partition_point(|&top| top <= view_bottom) + 1)
-                    .min(rl.tops.len());
+                let last =
+                    (rl.tops.partition_point(|&top| top <= view_bottom) + 1).min(rl.tops.len());
                 let width_px = (THUMB_W * dpr.max(1.0))
                     .round()
                     .clamp(16.0, f32::from(u16::MAX)) as u16;
@@ -765,7 +786,12 @@ impl ReaderView {
         }
     }
 
-    pub(super) fn scrollbar_press(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn scrollbar_press(
+        &mut self,
+        event: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (width, height) = (self.viewport_w, self.viewport_h);
         self.settle_zoom(width, height);
         let Some(tab) = self.tabs.get(self.active) else {
@@ -791,7 +817,12 @@ impl ReaderView {
         self.start_scrolling(cx);
     }
 
-    pub(super) fn scrollbar_drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn scrollbar_drag(
+        &mut self,
+        event: &MouseMoveEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(grab) = self.scrollbar.grab else {
             return;
         };
@@ -848,7 +879,12 @@ impl ReaderView {
         )
     }
 
-    pub(super) fn canvas(&mut self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn canvas(
+        &mut self,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (width, height) = self.canvas_size(window);
         self.viewport_w = width;
         self.viewport_h = height;
@@ -888,16 +924,14 @@ impl ReaderView {
                     tab.target_x = 0.0;
                 }
             } else if let Some(old) = tab.live_layout.take() {
-                let viewport_changed = (old.viewport_w - width).abs() > 0.01
-                    || (old.viewport_h - height).abs() > 0.01;
+                let viewport_changed =
+                    (old.viewport_w - width).abs() > 0.01 || (old.viewport_h - height).abs() > 0.01;
                 let scale_changed = (old.scale - layout.scale).abs() > 1e-4;
                 let changed = viewport_changed || (scale_changed && !animating_zoom);
                 if changed {
                     let old_centre = tab.offset + old.viewport_h * 0.5;
                     let page = old.page_at(old_centre);
-                    let old_page = old
-                        .page_rect(page)
-                        .or_else(|| old.pages.last().copied());
+                    let old_page = old.page_rect(page).or_else(|| old.pages.last().copied());
                     let new_page = layout
                         .page_rect(page)
                         .or_else(|| layout.pages.last().copied());
@@ -912,8 +946,8 @@ impl ReaderView {
                         tab.target = target;
                     }
                     let target_x = if layout.max_x > 0.001 {
-                        let fraction = (tab.offset_x + old.viewport_w * 0.5)
-                            / old.viewport_w.max(1.0);
+                        let fraction =
+                            (tab.offset_x + old.viewport_w * 0.5) / old.viewport_w.max(1.0);
                         (fraction * layout.viewport_w - layout.viewport_w * 0.5)
                             .clamp(0.0, layout.max_x)
                     } else {
@@ -1022,8 +1056,8 @@ impl ReaderView {
                     (((rx0 - page.x) / tile_step_css).floor() as i64).clamp(0, cols_i - 1) as u16;
                 let tx1 = ((((rx1 - page.x) / tile_step_css).ceil() as i64) - 1)
                     .clamp(0, cols_i - 1) as u16;
-                let ty0 = (((ry0 - page.top) / tile_step_css).floor() as i64)
-                    .clamp(0, rows_i - 1) as u16;
+                let ty0 =
+                    (((ry0 - page.top) / tile_step_css).floor() as i64).clamp(0, rows_i - 1) as u16;
                 let ty1 = ((((ry1 - page.top) / tile_step_css).ceil() as i64) - 1)
                     .clamp(0, rows_i - 1) as u16;
                 for ty in ty0..=ty1 {
@@ -1042,9 +1076,8 @@ impl ReaderView {
                                 else {
                                     continue;
                                 };
-                                exact_elements.push(tile_image_element(
-                                    image, left, top, tile_w, tile_h,
-                                ));
+                                exact_elements
+                                    .push(tile_image_element(image, left, top, tile_w, tile_h));
                             }
                             None => missing.push(key),
                         }
@@ -1094,16 +1127,11 @@ impl ReaderView {
                     let frx1 = fb_draw_x1.min(page.x + page.width);
                     let fry0 = fb_draw_y0.max(page.top);
                     let fry1 = fb_draw_y1.min(page.top + page.height);
-                    if fb_step > 0.0
-                        && fb_cols > 0
-                        && fb_rows > 0
-                        && frx1 > frx0
-                        && fry1 > fry0
-                    {
+                    if fb_step > 0.0 && fb_cols > 0 && fb_rows > 0 && frx1 > frx0 && fry1 > fry0 {
                         let cols_i = i64::from(fb_cols);
                         let rows_i = i64::from(fb_rows);
-                        let tx0 = (((frx0 - page.x) / fb_step).floor() as i64)
-                            .clamp(0, cols_i - 1) as u16;
+                        let tx0 = (((frx0 - page.x) / fb_step).floor() as i64).clamp(0, cols_i - 1)
+                            as u16;
                         let tx1 = ((((frx1 - page.x) / fb_step).ceil() as i64) - 1)
                             .clamp(0, cols_i - 1) as u16;
                         let ty0 = (((fry0 - page.top) / fb_step).floor() as i64)
@@ -1126,9 +1154,8 @@ impl ReaderView {
                                 else {
                                     continue;
                                 };
-                                tile_elements.push(tile_image_element(
-                                    image, left, top, tile_w, tile_h,
-                                ));
+                                tile_elements
+                                    .push(tile_image_element(image, left, top, tile_w, tile_h));
                             }
                         }
                     }
@@ -1164,9 +1191,7 @@ impl ReaderView {
                     selection_range_on_page(selection, index, text.cells.len())
             {
                 for rect in text.range_rects(start, end) {
-                    if let Some(quad) =
-                        rect_quad(rect, layout.scale, theme.selection, None, 0.0)
-                    {
+                    if let Some(quad) = rect_quad(rect, layout.scale, theme.selection, None, 0.0) {
                         overlay.push(quad);
                     }
                 }

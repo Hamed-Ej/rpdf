@@ -73,11 +73,7 @@ impl ReaderView {
                     .hover(|style| style.opacity(0.92))
                     .active(|style| style.opacity(0.85))
                     .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx)))
-                    .child(Icon::element(
-                        Icon::FolderOpen,
-                        13.0,
-                        theme.accent_ink,
-                    ))
+                    .child(Icon::element(Icon::FolderOpen, 13.0, theme.accent_ink))
                     .child("Open a PDF")
                     .child(
                         div()
@@ -94,11 +90,7 @@ impl ReaderView {
             .into_any_element()
     }
 
-    pub(super) fn external_link_dialog(
-        &self,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn external_link_dialog(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(url) = self.external_link.clone() else {
             return div().into_any_element();
         };
@@ -151,11 +143,12 @@ impl ReaderView {
                             .justify_end()
                             .gap(px(theme::SPACE_2))
                             .child(
-                                text_button("link-cancel", "Cancel", theme, |_, _, _| {})
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                text_button("link-cancel", "Cancel", theme, |_, _, _| {}).on_click(
+                                    cx.listener(|this, _, _, cx| {
                                         this.external_link = None;
                                         cx.notify();
-                                    })),
+                                    }),
+                                ),
                             )
                             .child(
                                 div()

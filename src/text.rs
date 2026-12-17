@@ -488,25 +488,29 @@ fn fold_push(out: &mut Vec<char>, ch: char, case_sensitive: bool) {
 /// Map common accented Latin letters to their base letters, preserving case.
 fn strip_diacritic(ch: char) -> Option<char> {
     let base = match ch {
-        'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' | 'Ą' | 'Ǎ' | 'Ȁ' | 'Ȃ' | 'Ạ' | 'Ả'
-        | 'Ấ' | 'Ầ' | 'Ẩ' | 'Ẫ' | 'Ậ' | 'Ắ' | 'Ằ' | 'Ẳ' | 'Ẵ' | 'Ặ' => 'A',
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ǎ' | 'ȁ' | 'ȃ' | 'ạ' | 'ả'
-        | 'ấ' | 'ầ' | 'ẩ' | 'ẫ' | 'ậ' | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' => 'a',
+        'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' | 'Ą' | 'Ǎ' | 'Ȁ' | 'Ȃ' | 'Ạ' | 'Ả' | 'Ấ'
+        | 'Ầ' | 'Ẩ' | 'Ẫ' | 'Ậ' | 'Ắ' | 'Ằ' | 'Ẳ' | 'Ẵ' | 'Ặ' => 'A',
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ǎ' | 'ȁ' | 'ȃ' | 'ạ' | 'ả' | 'ấ'
+        | 'ầ' | 'ẩ' | 'ẫ' | 'ậ' | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' => 'a',
         'Æ' => return None,
         'Ç' | 'Ć' | 'Ĉ' | 'Ċ' | 'Č' => 'C',
         'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
         'Ð' | 'Ď' | 'Đ' => 'D',
         'ð' | 'ď' | 'đ' => 'd',
-        'È' | 'É' | 'Ê' | 'Ë' | 'Ē' | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' | 'Ȅ' | 'Ȇ' | 'Ẹ' | 'Ẻ' | 'Ẽ'
-        | 'Ế' | 'Ề' | 'Ể' | 'Ễ' | 'Ệ' => 'E',
-        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'ȅ' | 'ȇ' | 'ẹ' | 'ẻ' | 'ẽ'
-        | 'ế' | 'ề' | 'ể' | 'ễ' | 'ệ' => 'e',
+        'È' | 'É' | 'Ê' | 'Ë' | 'Ē' | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' | 'Ȅ' | 'Ȇ' | 'Ẹ' | 'Ẻ' | 'Ẽ' | 'Ế'
+        | 'Ề' | 'Ể' | 'Ễ' | 'Ệ' => 'E',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'ȅ' | 'ȇ' | 'ẹ' | 'ẻ' | 'ẽ' | 'ế'
+        | 'ề' | 'ể' | 'ễ' | 'ệ' => 'e',
         'Ĝ' | 'Ğ' | 'Ġ' | 'Ģ' => 'G',
         'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
         'Ĥ' | 'Ħ' => 'H',
         'ĥ' | 'ħ' => 'h',
-        'Ì' | 'Í' | 'Î' | 'Ï' | 'Ĩ' | 'Ī' | 'Ĭ' | 'Į' | 'İ' | 'Ǐ' | 'Ȉ' | 'Ȋ' | 'Ỉ' | 'Ị' => 'I',
-        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' | 'ǐ' | 'ȉ' | 'ȋ' | 'ỉ' | 'ị' => 'i',
+        'Ì' | 'Í' | 'Î' | 'Ï' | 'Ĩ' | 'Ī' | 'Ĭ' | 'Į' | 'İ' | 'Ǐ' | 'Ȉ' | 'Ȋ' | 'Ỉ' | 'Ị' => {
+            'I'
+        }
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' | 'ǐ' | 'ȉ' | 'ȋ' | 'ỉ' | 'ị' => {
+            'i'
+        }
         'Ĵ' => 'J',
         'ĵ' => 'j',
         'Ķ' => 'K',
@@ -515,20 +519,20 @@ fn strip_diacritic(ch: char) -> Option<char> {
         'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => 'l',
         'Ñ' | 'Ń' | 'Ņ' | 'Ň' => 'N',
         'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
-        'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'Ō' | 'Ŏ' | 'Ő' | 'Ǒ' | 'Ȍ' | 'Ȏ' | 'Ọ' | 'Ỏ'
-        | 'Ố' | 'Ồ' | 'Ổ' | 'Ỗ' | 'Ộ' | 'Ớ' | 'Ờ' | 'Ở' | 'Ỡ' | 'Ợ' => 'O',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ǒ' | 'ȍ' | 'ȏ' | 'ọ' | 'ỏ'
-        | 'ố' | 'ồ' | 'ổ' | 'ỗ' | 'ộ' | 'ớ' | 'ờ' | 'ở' | 'ỡ' | 'ợ' => 'o',
+        'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'Ō' | 'Ŏ' | 'Ő' | 'Ǒ' | 'Ȍ' | 'Ȏ' | 'Ọ' | 'Ỏ' | 'Ố'
+        | 'Ồ' | 'Ổ' | 'Ỗ' | 'Ộ' | 'Ớ' | 'Ờ' | 'Ở' | 'Ỡ' | 'Ợ' => 'O',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ǒ' | 'ȍ' | 'ȏ' | 'ọ' | 'ỏ' | 'ố'
+        | 'ồ' | 'ổ' | 'ỗ' | 'ộ' | 'ớ' | 'ờ' | 'ở' | 'ỡ' | 'ợ' => 'o',
         'Ŕ' | 'Ŗ' | 'Ř' => 'R',
         'ŕ' | 'ŗ' | 'ř' => 'r',
         'Ś' | 'Ŝ' | 'Ş' | 'Š' => 'S',
         'ś' | 'ŝ' | 'ş' | 'š' => 's',
         'Ţ' | 'Ť' | 'Ŧ' => 'T',
         'ţ' | 'ť' | 'ŧ' => 't',
-        'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ũ' | 'Ū' | 'Ŭ' | 'Ů' | 'Ű' | 'Ų' | 'Ǔ' | 'Ȕ' | 'Ȗ' | 'Ụ'
-        | 'Ủ' | 'Ứ' | 'Ừ' | 'Ử' | 'Ữ' | 'Ự' => 'U',
-        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ǔ' | 'ȕ' | 'ȗ' | 'ụ'
-        | 'ủ' | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự' => 'u',
+        'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ũ' | 'Ū' | 'Ŭ' | 'Ů' | 'Ű' | 'Ų' | 'Ǔ' | 'Ȕ' | 'Ȗ' | 'Ụ' | 'Ủ'
+        | 'Ứ' | 'Ừ' | 'Ử' | 'Ữ' | 'Ự' => 'U',
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ǔ' | 'ȕ' | 'ȗ' | 'ụ' | 'ủ'
+        | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự' => 'u',
         'Ŵ' => 'W',
         'ŵ' => 'w',
         'Ý' | 'Ŷ' | 'Ÿ' => 'Y',
@@ -986,31 +990,24 @@ fn hyphen_ends_line(cells: &[TextCell], index: usize) -> bool {
 mod tests {
     use super::*;
 
-    /// Smoke test against a real PDF when one is present locally: text comes
-    /// out in reading order, the search index finds a known phrase, and the
-    /// cell rectangles land inside the page.
+    /// Smoke test against the bundled sample PDF: text comes out in reading
+    /// order, the known heading is extracted, and cell rectangles land inside
+    /// the page.
     #[test]
     fn extracts_text_from_a_real_pdf() {
-        let path = std::env::temp_dir().join("opencode").join("rpdf-test.pdf");
-        if !path.exists() {
-            return;
-        }
-        let bytes = std::fs::read(&path).unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sample.pdf");
+        let bytes = std::fs::read(&path).expect("bundled sample.pdf should exist");
         let pdf = hayro::hayro_syntax::Pdf::new(bytes).unwrap();
         let pages = pdf.pages();
-        assert!(!pages.is_empty());
+        assert_eq!(pages.len(), 5);
+        let mut found_heading = false;
         for (index, page) in pages.iter().enumerate() {
             let text = extract_page(page);
             let (w, h) = page.render_dimensions();
             let plain: String = text.cells.iter().map(|c| c.ch).collect();
-            eprintln!(
-                "--- page {} ({}x{}) {} cells ---",
-                index + 1,
-                w,
-                h,
-                text.cells.len()
-            );
-            eprintln!("{plain}");
+            if plain.contains("Sample Document") {
+                found_heading = true;
+            }
             for cell in &text.cells {
                 if cell.ch != '\n' && cell.ch != ' ' {
                     assert!(
@@ -1030,6 +1027,10 @@ mod tests {
                 }
             }
         }
+        assert!(
+            found_heading,
+            "expected the sample heading in extracted text"
+        );
     }
 
     #[test]

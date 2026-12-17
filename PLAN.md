@@ -200,15 +200,6 @@ See [DESIGN.md](DESIGN.md) for the full system and reference mock.
 cargo run            # launch the reader (dev)
 cargo build          # warning-free debug build
 cargo build --release
-cargo clippy --all-targets
+cargo clippy --all-targets -- -D warnings
 cargo test
 ```
-
----
-
-## 8. Related skills
-
-Installed in `~/.config/opencode/skills`: `gpui-init`, `gpui-fundamentals`,
-`gpui-entities`, `gpui-elements`, `gpui-styling`, `gpui-actions`, `gpui-async`,
-`gpui-patterns`, `gpui-testing`, `gpui-troubleshooting`, `gpui-code-quality`,
-plus `pdf`, `frontend-design`, `theme-factory`.
