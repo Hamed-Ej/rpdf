@@ -1,70 +1,97 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<div align="center">
 
-# rpdf
+<img src="assets/icon.svg" width="88" height="88" alt="rPDF icon">
 
-A minimal, modern PDF reader in Rust, built with [GPUI](https://gpui.rs) and [hayro](https://github.com/LaurenzV/hayro).
+# rPDF
 
-No WebView, no bundled Chromium, no system PDF libraries — just a native GPU-rendered window and a pure-Rust PDF rasterizer.
+**A fast, minimal, native PDF reader for Windows — built in Rust.**
 
-![rPDF redesign](docs/design/rpdf-redesign.png)
+![Version](https://img.shields.io/badge/version-0.0.1-FC7A1A?style=flat-square)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2B-0078D6?style=flat-square&logo=windows&logoColor=white)](#installation)
+[![Rust](https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white)](#tech-stack)
+[![GPUI](https://img.shields.io/badge/UI-GPUI-FC7A1A?style=flat-square)](https://gpui.rs)
+[![License](https://img.shields.io/badge/license-MIT-2EA44F?style=flat-square)](LICENSE)
 
-## Status
+No WebView. No bundled Chromium. No system PDF libraries.<br>
+Just a GPU-rendered native window and a pure-Rust PDF rasterizer.
 
-A native, dark-first PDF reader built around a single quiet window:
+</div>
 
-- **Title bar** — app mark and wordmark, document tabs with a PDF badge, `+` to open another file, and native caption buttons.
-- **Toolbar** - sidebar toggle, inline search field, page bookmark, centred page pager, zoom controls with a preset dropdown, copy-page-text, fit-width / fit-page, focus mode, fullscreen and a **More** menu.
-- **Sidebar** - icon-over-label tiles for **Pages**, **Outline** and **Bookmarks** (plus **Search** while a search is active). The thumbnail rail selects with an orange frame and page badge; the sidebar is keyboard navigable, resizable in both directions (196-340 px, live reflow, persisted) by dragging its right edge.
-- **Canvas** - continuous vertical scrolling with lazy background rasterization, smooth animated cursor-anchored zoom (shortcuts, presets, fit modes and `Ctrl+wheel`), tile-based rendering at the exact effective scale (1:1 device pixels for crisp text), text selection and copy, search highlights, page links and page themes (Normal, Dim, Dark, Sepia).
-- **Focus mode** - a windowed distraction-free view that hides the toolbar, sidebar, status bar and scrollbar while keeping the title bar and normal window frame; toggle with `Ctrl+Shift+F`, the toolbar button or the More menu, and exit with `Esc`.
-- **Status bar** - filename, page position, zoom, live render/search state while active, and the current page theme when not Normal.
+![rPDF interface](docs/design/rpdf-redesign.png)
 
-The interface follows a dark-first orange-on-black system with a matching warm light palette when the OS is in light mode. Everything is driven by tokens in [`src/theme.rs`](src/theme.rs); no mock controls or hard-coded chrome.
+## Overview
 
-## Performance
+rPDF is a quiet, dark-first PDF reader designed around a single focused window. It combines the speed and precision of a native desktop application with a modern, keyboard-friendly interface and a warm orange-on-black palette.
 
-- **Off the UI thread, on demand.** Pages render as exact-scale tiles on persistent worker pools; each worker keeps its rasterizer glyph resources warm across jobs, and results arrive in coalesced batches under one UI update.
-- **Cheap frames.** Page layout, sidebar thumbnail geometry and chrome strings are cached and shared (`Arc`/`SharedString`), the tile scheduler skips idle frames, SVG icons come from an embedded asset source, and state is written only when navigation or zoom settles.
-- **Bounded memory.** Base rasters and GPU textures use bounded LRU caches; extracted text is lazy, full-document search text is trimmed back to the local reading window when search closes, and closed tabs release their textures immediately.
-- **Fast pixel work.** Page themes convert from cached light pixels with dedicated per-mode loops, lookup tables for Dim/Dark, and direct BGRA swizzles; rasterizer output is copied once from hayro with no image encode/decode round trip.
-- **Small release binary.** Thin LTO and symbol stripping keep the Windows release executable compact (~22 MB).
+- **Pure native rendering** — GPU-accelerated UI via [GPUI](https://gpui.rs), with pages rasterized by [hayro](https://github.com/LaurenzV/hayro).
+- **Crisp at any zoom** — tile-based rendering at the exact effective scale for sharp text at 1:1 device pixels.
+- **Fast and lightweight** — lazy background rasterization, bounded caches, and a compact release binary (~22 MB).
+- **Thoughtful details** — tabs, search, bookmarks, outline navigation, page themes, focus mode, fullscreen, and drag-and-drop.
 
-## Run
+## Features
+
+- **Title bar** — app mark and wordmark, document tabs with PDF badges, `+` to open another file, and native caption buttons.
+- **Toolbar** — sidebar toggle, inline search, page bookmark, centred pager, zoom controls with presets, copy-page-text, fit-width/fit-page, focus mode, fullscreen, and a **More** menu.
+- **Sidebar** — icon-over-label tiles for **Pages**, **Outline**, **Bookmarks**, and **Search** (while active). The thumbnail rail uses an orange selection frame and page badge; the sidebar is keyboard navigable, resizable from 196–340 px with live reflow, and persisted between sessions.
+- **Canvas** — continuous vertical scrolling, lazy background rasterization, smooth cursor-anchored zoom (keyboard shortcuts, presets, fit modes, and `Ctrl+wheel`), text selection and copy, search highlights, page links, and page themes (**Normal**, **Dim**, **Dark**, **Sepia**).
+- **Focus mode** — a windowed distraction-free view that hides the toolbar, sidebar, status bar, and scrollbar while keeping the title bar and window frame. Toggle with `Ctrl+Shift+F`, the toolbar button, or the More menu; exit with `Esc`.
+- **Status bar** — filename, page position, zoom, live render/search state while active, and the current page theme when not Normal.
+- **Multi-tab workflow** — open multiple PDFs in tabs, drag files onto the window, or pass paths on the command line.
+- **Persistent state** — remembers the last document and window state in `%APPDATA%\rpdf\state.json`.
+
+The interface follows a dark-first orange-on-black design system with a matching warm light palette when Windows is in light mode. Everything is driven by tokens in [`src/theme.rs`](src/theme.rs) — no mock controls or hard-coded chrome.
+
+## Installation
+
+### Option 1 — Windows Installer
+
+Download **`rPDF-Setup-0.0.1.exe`** from the repository's **Releases** page and run it.
+
+- Installs per-user to `%LOCALAPPDATA%\Programs\rPDF` — no administrator prompt required.
+- Adds a **Start Menu** shortcut and an optional **Desktop** shortcut.
+- Registers `rpdf.exe` in Windows App Paths.
+- Includes an uninstaller under **Settings → Apps**.
+
+### Option 2 — Build from Source
+
+**Prerequisites**
+
+- Windows 10 or 11
+- [Rust](https://rustup.rs) stable (`rustup`), with either the MSVC or GNU toolchain
+- [.NET 10 runtime](https://dotnet.microsoft.com/download) for the bundled `fxc` shim
 
 ```powershell
-cargo run                      # or: cargo run -- path/to/file.pdf
+# Run directly from source
+cargo run
+cargo run -- path/to/file.pdf
+
+# Build an optimized release executable
+cargo build --release
 ```
 
-Press `Ctrl+O` (or click **Open a PDF** / `+` in the title bar) and pick a PDF, or drag one or more PDFs from the file manager onto the window. Every document opens in its own tab; `cargo run -- a.pdf b.pdf` opens both at launch.
+The release binary is written to `target\release\rpdf.exe`.
 
-> **Windows builds.** This project builds with either the MSVC or the GNU Rust
-> toolchain. On machines without the Visual C++ build tools, install the MinGW
-> toolchain (`x86_64-pc-windows-gnu`) with rustup and a GCC in `PATH` — no admin
-> rights required. `rust-toolchain.toml` pins the stable channel, so `cargo` picks
-> up whichever toolchain rustup defaults to.
->
-> GPUI's D3D11 renderer also compiles HLSL at build time with the Windows SDK's
-> `fxc.exe`, and the SDK is a multi-gigabyte, admin-only install. `tools/bin/fxc.exe`
-> is a small shim that drives the shader compiler Windows already ships, and
-> `.cargo/config.toml` points `GPUI_FXC_PATH` at it, so no SDK is needed. The
-> prebuilt shim needs the .NET 10 runtime; rebuild it with `tools/setup.ps1`
-> (needs the .NET SDK 10+) if it ever goes stale, or export `GPUI_FXC_PATH` to
-> your own `fxc.exe`.
-
-## Install
-
-Build the Windows installer (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php);
-set `ISCC_PATH` if `ISCC.exe` is not on `PATH` or in a standard install location):
+To package the installer yourself, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 ```
 
-This produces `dist\rPDF-Setup-0.0.1.exe`. It installs per-user into
-`%LOCALAPPDATA%\Programs\rPDF`, adds a Start Menu shortcut, an optional desktop
-shortcut, and an uninstaller in Windows Settings → Apps.
+This produces `dist\rPDF-Setup-0.0.1.exe`. If `ISCC.exe` is not on `PATH` or in a standard install location, set `ISCC_PATH`.
 
-### Shortcuts
+> **Windows build notes**
+>
+> The project builds with either the MSVC or GNU Rust toolchain. On machines without the Visual C++ build tools, install the MinGW toolchain (`x86_64-pc-windows-gnu`) with `rustup` and make sure a GCC toolchain is in `PATH` — no administrator rights required. `rust-toolchain.toml` pins the stable channel.
+>
+> GPUI's D3D11 renderer compiles HLSL at build time with the Windows SDK's `fxc.exe`, but the SDK is a multi-gigabyte, admin-only install. `tools/bin/fxc.exe` is a small shim that drives the shader compiler Windows already ships, and `.cargo/config.toml` points `GPUI_FXC_PATH` at it. The prebuilt shim requires the .NET 10 runtime; rebuild it with `tools/setup.ps1` (requires the .NET SDK 10+) if it ever goes stale, or export `GPUI_FXC_PATH` to your own `fxc.exe`.
+
+## Usage
+
+Press `Ctrl+O` — or click **Open a PDF** / `+` in the title bar — and choose a PDF, or drag one or more PDFs from File Explorer onto the window. Every document opens in its own tab, and `rpdf a.pdf b.pdf` opens both at launch.
+
+The page field accepts a number and jumps on `Enter` (the first digit replaces the shown page). **Enter zoom…** in the zoom dropdown accepts a custom percentage the same way.
+
+### Keyboard shortcuts
 
 | Key | Action |
 |---|---|
@@ -96,19 +123,26 @@ shortcut, and an uninstaller in Windows Settings → Apps.
 | `Ctrl+A` | Select all text on the current page |
 | `Esc` in the reader | Exit fullscreen or focus mode, close search, or clear the selection |
 
-The page field accepts a number and jumps on `Enter` (first digit replaces the
-shown page). `Enter zoom…` in the zoom dropdown accepts a custom percentage the
-same way.
+## Performance
 
-## Stack
+- **Off the UI thread, on demand.** Pages render as exact-scale tiles on persistent worker pools; each worker keeps its rasterizer glyph resources warm across jobs, and results arrive in coalesced batches under a single UI update.
+- **Cheap frames.** Page layout, sidebar thumbnail geometry, and chrome strings are cached and shared (`Arc` / `SharedString`), the tile scheduler skips idle frames, SVG icons come from an embedded asset source, and state is written only when navigation or zoom settles.
+- **Bounded memory.** Base rasters and GPU textures use bounded LRU caches; extracted text is lazy, full-document search text is trimmed back to the local reading window when search closes, and closed tabs release their textures immediately.
+- **Fast pixel work.** Page themes convert from cached light pixels with dedicated per-mode loops, lookup tables for Dim/Dark, and direct BGRA swizzles; rasterizer output is copied once from hayro with no image encode/decode round trip.
+- **Small release binary.** Thin LTO and symbol stripping keep the Windows release executable compact (~22 MB).
 
-- [GPUI](https://gpui.rs) — Zed's GPU-accelerated UI framework (`gpui` 0.3, `gpui_platform` 0.3)
-- [hayro](https://github.com/LaurenzV/hayro) — pure-Rust PDF parser and rasterizer
-- [Geist](https://vercel.com/font) — bundled UI typeface (OFL, `assets/fonts`)
+## Tech Stack
 
-## Layout
+| Component | Choice |
+|---|---|
+| UI framework | [GPUI](https://gpui.rs) 0.3 — Zed's GPU-accelerated UI framework |
+| PDF engine | [hayro](https://github.com/LaurenzV/hayro) — pure-Rust PDF parser and rasterizer |
+| Typeface | [Geist](https://vercel.com/font) — bundled UI font (OFL, `assets/fonts`) |
+| Packaging | [Inno Setup 6](https://jrsoftware.org/isinfo.php) — per-user Windows installer |
 
-```
+## Project Structure
+
+```text
 build.rs                 embeds the Windows application icon resource
 src/
 ├── main.rs              entry point
@@ -153,6 +187,12 @@ tools/
 sample.pdf               five-page demo document used by the tests
 ```
 
+## Documentation
+
+- [`DESIGN.md`](DESIGN.md) — design system, palettes, typography, and component specs
+- [`PLAN.md`](PLAN.md) — milestone history and implementation roadmap
+- [`LICENSE`](LICENSE) — MIT licence
+
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+Released under the [MIT License](LICENSE).
