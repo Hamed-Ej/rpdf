@@ -177,7 +177,8 @@ See [DESIGN.md](DESIGN.md) for the full system and reference mock.
 - [x] Release profile strips PE symbols and uses thin LTO; docs synchronized; clippy/tests/build verified.
 
 ### M5 - Finish
-- [ ] Release packaging: custom app icon/installer bundle for Windows (later macOS/Linux).
+- [x] Custom application icon embedded in the Windows executable (Explorer, taskbar, Alt-Tab and window class).
+- [ ] Release packaging: installer bundle for Windows (later macOS/Linux).
 - [ ] Password-protected PDFs (`Pdf::new_with_password`).
 - [ ] Presentation/two-page spreads and per-document tab restore.
 - [ ] Accessibility pass (roles/labels on controls, focus rings).

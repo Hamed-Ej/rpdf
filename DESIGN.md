@@ -124,7 +124,8 @@ paint-time asset data is cached by path instead of copied every frame.
 
 - 12 px left inset, 4 px right inset, `titlebar` fill, 1 px bottom hairline.
 - Orange rounded-square app mark (22 px) with a dark open-book glyph, then the
-  **rPDF** wordmark.
+  **rPDF** wordmark. The same mark is embedded as the Windows application icon
+  (`assets/icon.ico`) for Explorer, the taskbar, Alt-Tab and the window class.
 - Document tabs are 28 px chips: file-type badge (orange PDF badge), filename
   (truncated with ellipsis, max 200 px), close `×`. The active chip uses
   `surface_raised` with `ink` text; inactive chips are transparent with `muted`

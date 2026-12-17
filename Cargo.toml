@@ -7,6 +7,9 @@ license = "MIT"
 authors = ["hamed"]
 readme = "README.md"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 gpui = "0.3"
 gpui_platform = "0.3"

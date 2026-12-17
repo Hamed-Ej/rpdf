@@ -96,6 +96,7 @@ same way.
 ## Layout
 
 ```
+build.rs                 embeds the Windows application icon resource
 src/
 ├── main.rs              entry point
 ├── app.rs               window setup and font registration
@@ -123,7 +124,9 @@ src/
 
 assets/
 ├── fonts/               Geist 400/500/600 + OFL licence
-├── icon.svg             application mark
+├── icon.svg             application mark (orange rounded square + book)
+├── icon.ico             multi-resolution Windows app icon
+├── icon.rc              Windows icon resource script
 └── icons/               24 px SVG icon set (stroke follows currentColor)
 docs/design/
 └── rpdf-redesign.png    reference mock
