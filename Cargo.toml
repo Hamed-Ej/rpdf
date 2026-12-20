@@ -1,6 +1,6 @@
 [package]
 name = "rpdf"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 description = "A minimal, modern PDF reader built with GPUI"
 license = "MIT"
@@ -18,7 +18,9 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Raw pixel uploads into GPUI: gpui's RenderImage is built from an `image::Frame`.
-image = { version = "0.25", default-features = false }
+# The PNG decoder is only used to read the app icon before tinting it with the
+# active palette.
+image = { version = "0.25", default-features = false, features = ["png"] }
 smallvec = "1"
 # Async bridge from the tile worker threads back to the GPUI task.
 async-channel = "2.5"

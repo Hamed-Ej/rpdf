@@ -5,6 +5,10 @@ use gpui::*;
 
 use crate::ui::reader::ReaderView;
 
+/// The window title. The platform module finds our own window by this title to
+/// apply the system-border and taskbar-icon tweaks.
+pub const WINDOW_TITLE: &str = "rpdf";
+
 /// Geist, bundled in `assets/fonts` so the chrome does not inherit the system UI
 /// font. Registered before any window opens; `theme::FONT_FAMILY` names it.
 fn register_fonts(cx: &mut App) {
@@ -37,7 +41,7 @@ pub fn run() {
                     // Acrylic behind the chrome; the canvas keeps it subtle.
                     window_background: WindowBackgroundAppearance::Blurred,
                     titlebar: Some(TitlebarOptions {
-                        title: Some("rpdf".into()),
+                        title: Some(WINDOW_TITLE.into()),
                         appears_transparent: true,
                         ..Default::default()
                     }),
@@ -54,6 +58,6 @@ pub fn run() {
 
             cx.activate(true);
             // The window exists now; drop the system outline around it.
-            crate::platform::hide_window_border("rpdf");
+            crate::platform::hide_window_border(WINDOW_TITLE);
         });
 }

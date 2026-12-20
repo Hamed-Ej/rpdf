@@ -11,6 +11,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::document::ReadingMode;
+use crate::theme::ThemeKind;
 
 /// How the saved zoom value should be interpreted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +59,76 @@ pub struct Bookmark {
     pub page: usize,
 }
 
+/// Highlighter ink colour for a marked passage. The actual wash is derived
+/// from this over the page raster so text stays crisp on top of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HighlightColor {
+    #[default]
+    Yellow,
+    Green,
+    Blue,
+    Pink,
+    Purple,
+    Orange,
+}
+
+impl HighlightColor {
+    pub const ALL: [Self; 6] = [
+        Self::Yellow,
+        Self::Green,
+        Self::Blue,
+        Self::Pink,
+        Self::Purple,
+        Self::Orange,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Yellow => "Yellow",
+            Self::Green => "Green",
+            Self::Blue => "Blue",
+            Self::Pink => "Pink",
+            Self::Purple => "Purple",
+            Self::Orange => "Orange",
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+            Self::Blue => "blue",
+            Self::Pink => "pink",
+            Self::Purple => "purple",
+            Self::Orange => "orange",
+        }
+    }
+
+    fn is_yellow(&self) -> bool {
+        *self == Self::Yellow
+    }
+}
+
+/// One highlighted passage: an inclusive character-cell range on one page of
+/// one document, remembered across sessions.
+///
+/// Highlights live in `state.json` (like bookmarks) and are painted as masks
+/// behind the page's ink, so the PDF on disk is never modified and nothing has
+/// to be re-rasterized to add, remove or recolour one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Highlight {
+    pub path: String,
+    /// 1-based page number, like [`Bookmark::page`].
+    pub page: usize,
+    /// Inclusive range in the page's extracted text cells.
+    pub start: u32,
+    pub end: u32,
+    /// Highlighter colour; older files without it load as Yellow.
+    #[serde(default)]
+    pub color: HighlightColor,
+}
+
 fn default_sidebar_width() -> f32 {
     crate::theme::SIDEBAR_DEFAULT_W
 }
@@ -103,6 +174,15 @@ pub struct SavedState {
     /// User bookmarks across all documents (page jumps, not annotations).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<Bookmark>,
+    /// User highlights across all documents; omitted when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<Highlight>,
+    /// Highlighter colour used for new marks; omitted for the Yellow default.
+    #[serde(default, skip_serializing_if = "HighlightColor::is_yellow")]
+    pub highlight_color: HighlightColor,
+    /// App theme selection; omitted for the OS-following System default.
+    #[serde(default, skip_serializing_if = "ThemeKind::is_system")]
+    pub theme: ThemeKind,
 }
 
 fn is_pages_mode(mode: &SidebarMode) -> bool {
@@ -122,6 +202,9 @@ impl Default for SavedState {
             sidebar_width: default_sidebar_width(),
             sidebar_mode: SidebarMode::Pages,
             bookmarks: Vec::new(),
+            highlights: Vec::new(),
+            highlight_color: HighlightColor::default(),
+            theme: ThemeKind::System,
         }
     }
 }
@@ -246,10 +329,14 @@ mod tests {
                 path: r"C:\books\book.pdf".to_string(),
                 page: 12,
             }],
+            highlights: Vec::new(),
+            highlight_color: HighlightColor::Yellow,
+            theme: ThemeKind::NordDark,
         };
         let json = serde_json::to_string(&state).unwrap();
         assert!(json.contains(r#""fit":"width""#));
         assert!(json.contains(r#""mode":"sepia""#));
+        assert!(json.contains(r#""theme":"nord-dark""#));
         let round: SavedState = serde_json::from_str(&json).unwrap();
         assert_eq!(state, round);
         let legacy: SavedState =
@@ -285,5 +372,38 @@ mod tests {
         assert_eq!(legacy.sidebar_mode, SidebarMode::Pages);
         assert!((legacy.sidebar_width - default_sidebar_width()).abs() < 0.01);
         assert!(legacy.bookmarks.is_empty());
+    }
+
+    #[test]
+    fn highlights_round_trip_and_are_omitted_when_empty() {
+        let state = SavedState {
+            highlights: vec![Highlight {
+                path: r"C:\books\book.pdf".to_string(),
+                page: 4,
+                start: 17,
+                end: 42,
+                color: HighlightColor::Green,
+            }],
+            highlight_color: HighlightColor::Green,
+            ..SavedState::default()
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains(
+            r#""highlights":[{"path":"C:\\books\\book.pdf","page":4,"start":17,"end":42,"color":"green"}]"#
+        ));
+        assert!(json.contains(r#""highlight_color":"green""#));
+        let round: SavedState = serde_json::from_str(&json).unwrap();
+        assert_eq!(state, round);
+        let empty = serde_json::to_string(&SavedState::default()).unwrap();
+        assert!(!empty.contains("highlights"));
+        assert!(!empty.contains("highlight_color"));
+        // Older highlights without a colour load as Yellow, and the selected
+        // colour defaults to Yellow too.
+        let legacy: SavedState = serde_json::from_str(
+            r#"{"path":"a.pdf","page":2,"highlights":[{"path":"a.pdf","page":2,"start":1,"end":3}]}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.highlight_color, HighlightColor::Yellow);
+        assert_eq!(legacy.highlights[0].color, HighlightColor::Yellow);
     }
 }

@@ -68,10 +68,32 @@ shown first; the light palette mirrors the same roles.
 | `caption_close_hover` | `#E81123` | system close-button hover |
 
 The light palette mirrors the same roles with warm cream surfaces, dark brown
-ink and the same burnt-orange accent family.
+ink and the same burnt-orange accent family. These two are the **System**
+theme (following the OS appearance); Settings additionally offers named
+community palettes mapped onto the same tokens — Catppuccin Mocha/Latte,
+Nord Dark/Light, Gruvbox Dark/Light, Solarized Dark/Light and Tokyo
+Night/Day — defined in `src/theme.rs` and persisted as `theme` in
+`state.json`.
+
+The window icon is painted in the palette's accent: the source mark in
+`assets/icon.ico` is repainted with `accent` for the tile and `accent_ink` for
+the book, so the taskbar/Alt-Tab icon turns blue for Tokyo Night, purple for
+Catppuccin, and so on. `src/platform.rs` builds one icon per palette, caches it
+and installs it with `WM_SETICON` whenever the resolved palette changes,
+including when Windows itself flips light/dark under the System theme.
 
 Page themes (`Normal`, `Dim`, `Dark`, `Sepia`) are applied to rendered page
 and thumbnail rasters in `src/document.rs`, never to chrome.
+
+Highlights use their own six-colour marker palette — Yellow (`#F5C518`
+swatch, default), Green, Blue, Pink, Purple and Orange — chosen from the
+toolbar highlighter's colour dropdown and persisted as `highlight_color` in
+`state.json`. Each mark stores the colour it was made with. On the page, the
+wash is not a flat quad over the raster: `build_highlight_mask` derives an
+ink-knockout mask from the toned tile pixels, giving paper and background
+pixels the marker tint while glyph (and anti-aliased glyph-edge) pixels keep
+alpha near zero. Text therefore sits untouched above the wash and stays crisp
+and readable in Normal, Dim, Sepia and Dark page themes.
 
 ## 3. Typography
 
@@ -146,7 +168,16 @@ window; groups never wrap.
 
 - **Left**: sidebar toggle (`raised_icon_button`, active when the sidebar is
   open), divider, inline search field, divider, bookmark toggle (plain icon
-  button, active when the current page is bookmarked).
+  button, active when the current page is bookmarked) and the highlighter split
+  control: a marker toggle (disabled without a selection, active when the
+  selection is highlighted) beside a 34 px colour trigger showing the current
+  swatch and a chevron, opening the colour dropdown.
+- **Highlighter colour dropdown** (`deferred`, priority 20): header
+  `Highlighter colour` and six 28 px rows (Yellow, Green, Blue, Pink, Purple,
+  Orange) with a 16 px swatch, label and active accent dot/wash. Choosing a
+  row sets the colour for new marks, persists it and closes the menu. Shown at
+  every toolbar width (including compact and minimal) when a document is open;
+  `Esc` or a click outside dismisses it.
 - **Search field**: dark inset pill with magnifier, placeholder
   `Search in document...`, and while active: clear `×` button, previous/next
   hit steppers, and `n / m` count. Grows from 220 px to 320 px max when a query
@@ -168,14 +199,16 @@ window; groups never wrap.
   with the same replace-on-first-digit behaviour).
 - **More menu** (`deferred`, priority 20): page themes (Normal, Dim, Dark,
   Sepia with active dot/wash under the `Page theme` header), Fit width, Fit
-  page, Copy page text, Bookmark this page / Remove bookmark, Focus mode,
-  Fullscreen, Open PDF…, Close tab — with shortcut hints.
+  page, Copy page text, Bookmark this page / Remove bookmark, Highlight
+  selection / Remove highlight, Focus mode, Fullscreen, Open PDF…, Close tab —
+  with shortcut hints.
 - **Responsive rules** (window width):
-  - `< 1160 px` (**compact**): search field collapses to an icon button,
+  - `< 1440 px` (**compact**): search field collapses to an icon button,
     bookmark toggle, copy, fit-width, fit-page, focus mode and fullscreen hide.
-    Search still expands when opened. Zoom controls stay.
+    Search still expands when opened. Highlighter split control, zoom controls
+    stay.
   - `< 880 px` (**minimal**): zoom controls (`−`, pill, `+`) hide as well; the
-    pager, sidebar toggle/search and More remain.
+    pager, sidebar toggle/search, highlighter split control and More remain.
 
 ### 5.3 Sidebar
 
@@ -271,6 +304,17 @@ appear as a dismissible banner above the status bar rather than replacing it.
   live, clamped to 196-340 px, and saves the width on release.
 - **Selection**: dragging over page text updates the highlight on every mouse
   move (no release delay); copying puts plain text on the clipboard.
+- **Highlights**: `Ctrl+Shift+H`, the toolbar marker or More → Highlight
+  selection marks the selected text (or the word under a plain click, or each
+  page segment of a multi-page selection) in the highlighter colour currently
+  chosen in the colour dropdown. Pressing it again on highlighted text removes
+  every highlight it touches. Highlights are derived from the already-extracted
+  text cells and painted as ink-knockout masks over the page raster, so adding
+  or removing one is instant, touches no tiles, never edits the PDF and leaves
+  the glyphs themselves unwashed above the marker colour. Masks are cached per
+  tile/mode/colour and dropped on change; colours follow the active theme
+  (dark page themes use a lighter wash alpha). Marks are stored per document
+  in app state like bookmarks.
 - **Scroll**: eased wheel/trackpad scrolling driven by animation frames; page
   jumps and thumbnail clicks use the same easing.
 - **Tabs**: each tab owns its document, page, zoom mode, scroll position, text
@@ -280,7 +324,8 @@ appear as a dismissible banner above the status bar rather than replacing it.
   closes and clears highlights; the sidebar Search tab lists results.
 - **Persistence**: `%APPDATA%\rpdf\state.json` stores the last document path,
   page, zoom/fit mode, page theme, rail open state, sidebar width, active
-  sidebar mode and user bookmarks.
+  sidebar mode, user bookmarks, user highlights and the selected highlighter
+  colour.
 - **Motion**: 120–180 ms ease for hover/focus/wash changes, eased scroll/rail
   motion and eased zoom transitions; respect `cx.reduce_motion()` (snaps zoom
   and eased scrolling to their targets).
@@ -298,7 +343,7 @@ appear as a dismissible banner above the status bar rather than replacing it.
 | Fullscreen presentation mode (`F11` / toolbar / `Esc`) | built |
 | Windowed focus mode (`Ctrl+Shift+F` / toolbar / More / `Esc`) | built |
 | Crisp exact-scale tiling, smooth animated zoom, live two-way sidebar resize | built |
-| Text search, selection, links, page themes, bookmarks, persistence | built |
+| Text search, selection, highlights, links, page themes, bookmarks, persistence | built |
 | Resource/CPU optimization pass (cached layout/assets, LUT pixel themes, lazy text, coalesced tile results) | built |
 | Tests (`cargo test`) | see `PLAN.md` |
 

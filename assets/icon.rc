@@ -1,8 +1,8 @@
 1 ICON "icon.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,0,1,0
-PRODUCTVERSION 0,0,1,0
+FILEVERSION 0,0,2,0
+PRODUCTVERSION 0,0,2,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -15,12 +15,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "hamed"
       VALUE "FileDescription", "rPDF"
-      VALUE "FileVersion", "0.0.1"
+      VALUE "FileVersion", "0.0.2"
       VALUE "InternalName", "rpdf"
       VALUE "LegalCopyright", "Copyright (c) 2026 hamed"
       VALUE "OriginalFilename", "rpdf.exe"
       VALUE "ProductName", "rPDF"
-      VALUE "ProductVersion", "0.0.1"
+      VALUE "ProductVersion", "0.0.2"
     END
   END
   BLOCK "VarFileInfo"

@@ -137,6 +137,134 @@ impl TileBase {
     }
 }
 
+/// A highlighter mask cropped to the highlighted area of one tile: the image
+/// plus its origin and size in tile raster pixels. Drawn over the tile with
+/// straight alpha, it tints only the paper, leaving glyph pixels untouched.
+#[derive(Clone)]
+pub struct HighlightMask {
+    pub image: Arc<RenderImage>,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl HighlightMask {
+    pub fn byte_len(&self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
+}
+
+/// Build a cropped highlighter mask from a toned tile image. `rects` are
+/// inclusive-exclusive tile raster pixel bounds. Pixels that are page paper
+/// get the highlighter colour; ink pixels get zero alpha (with a soft curve
+/// over anti-aliased glyph edges), so text is never washed out by the wash.
+pub fn build_highlight_mask(
+    source: &RenderImage,
+    mode: ReadingMode,
+    rects: &[[u32; 4]],
+    rgb: [u8; 3],
+    alpha: f32,
+) -> Option<HighlightMask> {
+    let size = source.size(0);
+    let sw = u32::try_from(size.width.0).ok().filter(|w| *w > 0)?;
+    let sh = u32::try_from(size.height.0).ok().filter(|h| *h > 0)?;
+    let bytes = source.as_bytes(0)?;
+    if bytes.len() < sw as usize * sh as usize * 4 {
+        return None;
+    }
+
+    let mut min_x = u32::MAX;
+    let mut min_y = u32::MAX;
+    let mut max_x = 0;
+    let mut max_y = 0;
+    for rect in rects {
+        let x0 = rect[0].min(sw);
+        let x1 = rect[2].min(sw);
+        let y0 = rect[1].min(sh);
+        let y1 = rect[3].min(sh);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        min_x = min_x.min(x0);
+        min_y = min_y.min(y0);
+        max_x = max_x.max(x1);
+        max_y = max_y.max(y1);
+    }
+    if min_x >= max_x || min_y >= max_y {
+        return None;
+    }
+    let bw = max_x - min_x;
+    let bh = max_y - min_y;
+    let mut out = vec![0u8; bw as usize * bh as usize * 4];
+    let alphas = highlight_alpha_lut(mode, alpha);
+
+    for rect in rects {
+        let x0 = rect[0].clamp(min_x, max_x);
+        let x1 = rect[2].clamp(min_x, max_x);
+        let y0 = rect[1].clamp(min_y, max_y);
+        let y1 = rect[3].clamp(min_y, max_y);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        for y in y0..y1 {
+            let src_row = y as usize * sw as usize * 4;
+            let dst_row = (y - min_y) as usize * bw as usize * 4;
+            for x in x0..x1 {
+                let si = src_row + x as usize * 4;
+                // Tile frames are in BGRA order.
+                let b = f32::from(bytes[si]);
+                let g = f32::from(bytes[si + 1]);
+                let r = f32::from(bytes[si + 2]);
+                let luma = (0.299 * r + 0.587 * g + 0.114 * b).round() as usize;
+                let a = alphas[luma.min(255)];
+                if a > 0 {
+                    let di = dst_row + (x - min_x) as usize * 4;
+                    out[di] = rgb[2];
+                    out[di + 1] = rgb[1];
+                    out[di + 2] = rgb[0];
+                    out[di + 3] = a;
+                }
+            }
+        }
+    }
+
+    let buffer = image::RgbaImage::from_raw(bw, bh, out)?;
+    let frame = image::Frame::new(buffer);
+    Some(HighlightMask {
+        image: Arc::new(RenderImage::new(smallvec::smallvec![frame])),
+        x: min_x,
+        y: min_y,
+        width: bw,
+        height: bh,
+    })
+}
+
+/// Per-luma alpha lookup so mask building stays a single table index per
+/// pixel. Paper maps to the full wash; ink (and anti-aliased glyph edges)
+/// maps toward zero alpha.
+fn highlight_alpha_lut(mode: ReadingMode, alpha: f32) -> [u8; 256] {
+    let luma = |(r, g, b): (u8, u8, u8)| {
+        0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b)
+    };
+    let paper_luma = luma(apply_mode(mode, 255, 255, 255));
+    let ink_luma = luma(apply_mode(mode, 0, 0, 0));
+    let dark_page = ink_luma > paper_luma;
+    let span = (ink_luma - paper_luma).abs().max(1.0);
+    let alpha = alpha.clamp(0.0, 1.0);
+    std::array::from_fn(|v| {
+        let l = v as f32;
+        let bg = if dark_page {
+            (ink_luma - l) / span
+        } else {
+            (l - ink_luma) / span
+        }
+        .clamp(0.0, 1.0)
+        .powf(1.35);
+        (alpha * bg * 255.0).round().clamp(0.0, 255.0) as u8
+    })
+}
+
 /// A tile's identity in the cache: document is implicit (one cache per tab),
 /// but the exact raster scale (CSS zoom times DPR) and tile grid position are
 /// part of the key.
@@ -519,7 +647,6 @@ fn dark_tables() -> &'static DarkTables {
 
 /// Convert one opaque pixel. Kept as a free function so the mode behaviour is
 /// unit-testable without building images.
-#[cfg(test)]
 fn apply_mode(mode: ReadingMode, r: u8, g: u8, b: u8) -> (u8, u8, u8) {
     match mode {
         ReadingMode::Normal => (r, g, b),
@@ -1272,6 +1399,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn highlight_mask_washes_paper_and_spares_ink_and_glyph_edges() {
+        // Three grey levels in one row: paper (white), ink (black), and a
+        // half-covered anti-aliased edge.
+        let base = TileBase {
+            width: 3,
+            height: 1,
+            rgba: vec![255, 255, 255, 255, 0, 0, 0, 255, 128, 128, 128, 255],
+        };
+        for mode in [ReadingMode::Normal, ReadingMode::Dark] {
+            let source = base.to_image(mode);
+            let mask =
+                build_highlight_mask(&source, mode, &[[0, 0, 3, 1]], [0x12, 0x34, 0x56], 0.5)
+                    .expect("mask built");
+            assert_eq!((mask.x, mask.y, mask.width, mask.height), (0, 0, 3, 1));
+            let bytes = mask.image.as_bytes(0).unwrap();
+            // Paper takes the marker colour (stored BGRA) at full wash alpha.
+            assert_eq!(bytes[3], 128, "paper alpha in {mode:?}");
+            assert_eq!(&bytes[..3], &[0x56, 0x34, 0x12], "BGRA order");
+            // Ink stays completely untouched.
+            assert_eq!(bytes[7], 0, "ink alpha in {mode:?}");
+            // Half-covered edge pixels get a partial wash, not full paper.
+            assert!(bytes[11] > 0 && bytes[11] < 128, "edge alpha {}", bytes[11]);
+        }
+    }
+
+    #[test]
+    fn highlight_mask_crops_to_the_marked_rects() {
+        let base = TileBase {
+            width: 4,
+            height: 2,
+            rgba: [255, 255, 255, 255].repeat(8),
+        };
+        let source = base.to_image(ReadingMode::Sepia);
+        let mask = build_highlight_mask(
+            &source,
+            ReadingMode::Sepia,
+            &[[1, 0, 3, 1]],
+            [0x12, 0x34, 0x56],
+            1.0,
+        )
+        .expect("mask built");
+        assert_eq!((mask.x, mask.y, mask.width, mask.height), (1, 0, 2, 1));
+        let bytes = mask.image.as_bytes(0).unwrap();
+        assert_eq!(&bytes[..3], &[0x56, 0x34, 0x12]);
+        assert!(bytes[3] >= 250, "cream paper wash alpha {}", bytes[3]);
     }
 
     #[test]

@@ -7,10 +7,10 @@
 
 #define AppName "rPDF"
 #ifndef AppVersion
-  #define AppVersion "0.0.1"
+  #define AppVersion "0.0.2"
 #endif
 #ifndef AppVersionNumeric
-  #define AppVersionNumeric "0.0.1.0"
+  #define AppVersionNumeric "0.0.2.0"
 #endif
 #define AppPublisher "hamed"
 #define AppExe "rpdf.exe"

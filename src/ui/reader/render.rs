@@ -13,10 +13,68 @@
 
 use super::*;
 
+impl ReaderView {
+    /// Stamp entrance times when menus/dialogs open and when the active
+    /// tab changes, so they can fade in instead of popping.
+    fn track_transitions(&mut self) {
+        let now = Instant::now();
+        if self.zoom_menu && !self.prev_zoom_menu {
+            self.zoom_menu_since = Some(now);
+        }
+        self.prev_zoom_menu = self.zoom_menu;
+        if self.highlight_menu && !self.prev_highlight_menu {
+            self.highlight_menu_since = Some(now);
+        }
+        self.prev_highlight_menu = self.highlight_menu;
+        if self.overflow_menu && !self.prev_overflow_menu {
+            self.overflow_since = Some(now);
+        }
+        self.prev_overflow_menu = self.overflow_menu;
+        if self.settings_open && !self.prev_settings_open {
+            self.settings_since = Some(now);
+        }
+        self.prev_settings_open = self.settings_open;
+        let link_open = self.external_link.is_some();
+        if link_open && !self.prev_link_open {
+            self.link_since = Some(now);
+        }
+        self.prev_link_open = link_open;
+        let tab_id = self.tabs.get(self.active).map(|tab| tab.id);
+        if tab_id != self.prev_tab_id {
+            self.tab_fade_since = Some(now);
+            self.prev_tab_id = tab_id;
+        }
+    }
+}
+
 impl Render for ReaderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::for_appearance(cx.window_appearance());
         self.reduce_motion = cx.reduce_motion();
+        self.track_transitions();
+        let resolved = Theme::resolve(self.theme_kind, cx.window_appearance());
+        // Keep the taskbar/Alt-Tab icon painted in the palette's accent.
+        // The call reports success so a window that is not up yet is retried.
+        let icon_key = resolved.icon_key();
+        if self.icon_key != Some(icon_key)
+            && crate::platform::set_window_icon(crate::app::WINDOW_TITLE, resolved)
+        {
+            self.icon_key = Some(icon_key);
+        }
+        let theme = match self.theme_anim {
+            Some(anim) if !self.reduce_motion => {
+                let t = anim.started.elapsed().as_secs_f32() / THEME_ANIM_SECS;
+                if t >= 1.0 {
+                    self.theme_anim = None;
+                    resolved
+                } else {
+                    anim.from.blended(anim.to, ease_out_cubic(t))
+                }
+            }
+            _ => {
+                self.theme_anim = None;
+                resolved
+            }
+        };
         if self.window_bounds_subscription.is_none() {
             self.window_bounds_subscription =
                 Some(cx.observe_window_bounds(window, |this, window, cx| {
@@ -26,6 +84,12 @@ impl Render for ReaderView {
                         cx.notify();
                     }
                 }));
+        }
+        if self.appearance_subscription.is_none() {
+            // System theme: repaint (and re-pick the icon) when Windows flips
+            // between light and dark while the app is open.
+            self.appearance_subscription =
+                Some(cx.observe_window_appearance(window, |_, _, cx| cx.notify()));
         }
         self.window_maximized = window.is_maximized();
         self.advance_motion(window);
@@ -71,6 +135,7 @@ impl Render for ReaderView {
         };
         let banner = self.error_banner(theme, cx);
         let dialog = self.external_link_dialog(theme, cx);
+        let settings = self.settings_dialog(theme, cx);
 
         let body = div()
             .flex()
@@ -110,6 +175,7 @@ impl Render for ReaderView {
             .on_action(cx.listener(Self::toggle_rail))
             .on_action(cx.listener(Self::toggle_night))
             .on_action(cx.listener(Self::toggle_bookmark_action))
+            .on_action(cx.listener(Self::toggle_highlight_action))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::rail_up))
             .on_action(cx.listener(Self::rail_down))
@@ -151,5 +217,6 @@ impl Render for ReaderView {
         }
         root.when(self.error.is_some(), |this| this.child(banner))
             .child(dialog)
+            .child(settings)
     }
 }

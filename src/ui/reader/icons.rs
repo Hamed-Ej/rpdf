@@ -22,6 +22,7 @@ icon_data!(PAGE, "page.svg");
 icon_data!(ZOOM, "zoom.svg");
 icon_data!(SEARCH, "search.svg");
 icon_data!(BOOKMARK, "bookmark.svg");
+icon_data!(HIGHLIGHTER, "highlighter.svg");
 icon_data!(CHEVRON_LEFT, "chevron-left.svg");
 icon_data!(CHEVRON_RIGHT, "chevron-right.svg");
 icon_data!(CHEVRON_FIRST, "chevron-first.svg");
@@ -51,6 +52,7 @@ pub enum Icon {
     Zoom,
     Search,
     Bookmark,
+    Highlighter,
     ChevronLeft,
     ChevronRight,
     ChevronFirst,
@@ -70,7 +72,7 @@ pub enum Icon {
     FolderOpen,
 }
 
-const ICONS: [(&str, &[u8]); 25] = [
+const ICONS: [(&str, &[u8]); 26] = [
     ("icons/book.svg", BOOK),
     ("icons/grid.svg", GRID),
     ("icons/list.svg", LIST),
@@ -79,6 +81,7 @@ const ICONS: [(&str, &[u8]); 25] = [
     ("icons/zoom.svg", ZOOM),
     ("icons/search.svg", SEARCH),
     ("icons/bookmark.svg", BOOKMARK),
+    ("icons/highlighter.svg", HIGHLIGHTER),
     ("icons/chevron-left.svg", CHEVRON_LEFT),
     ("icons/chevron-right.svg", CHEVRON_RIGHT),
     ("icons/chevron-first.svg", CHEVRON_FIRST),
@@ -133,6 +136,7 @@ impl Icon {
             Self::Zoom => SharedString::new_static("icons/zoom.svg"),
             Self::Search => SharedString::new_static("icons/search.svg"),
             Self::Bookmark => SharedString::new_static("icons/bookmark.svg"),
+            Self::Highlighter => SharedString::new_static("icons/highlighter.svg"),
             Self::ChevronLeft => SharedString::new_static("icons/chevron-left.svg"),
             Self::ChevronRight => SharedString::new_static("icons/chevron-right.svg"),
             Self::ChevronFirst => SharedString::new_static("icons/chevron-first.svg"),

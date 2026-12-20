@@ -27,18 +27,20 @@ rPDF is a quiet, dark-first PDF reader designed around a single focused window. 
 - **Pure native rendering** — GPU-accelerated UI via [GPUI](https://gpui.rs), with pages rasterized by [hayro](https://github.com/LaurenzV/hayro).
 - **Crisp at any zoom** — tile-based rendering at the exact effective scale for sharp text at 1:1 device pixels.
 - **Fast and lightweight** — lazy background rasterization, bounded caches, and a compact release binary (~22 MB).
-- **Thoughtful details** — tabs, search, bookmarks, outline navigation, page themes, focus mode, fullscreen, and drag-and-drop.
+- **Thoughtful details** — tabs, highlights, search, bookmarks, outline navigation, community themes, page themes, focus mode, fullscreen, and drag-and-drop.
 
 ## Features
 
-- **Title bar** — app mark and wordmark, document tabs with PDF badges, `+` to open another file, and native caption buttons.
-- **Toolbar** — sidebar toggle, inline search, page bookmark, centred pager, zoom controls with presets, copy-page-text, fit-width/fit-page, focus mode, fullscreen, and a **More** menu.
+- **Title bar** — app mark and wordmark, document tabs with PDF badges, `+` to open another file, and native caption buttons. The taskbar/Alt-Tab icon is repainted in the active palette's accent.
+- **Toolbar** — sidebar toggle, inline search, page bookmark, highlighter split control (marker toggle plus a six-colour dropdown), centred pager, zoom controls with presets, copy-page-text, fit-width/fit-page, focus mode, fullscreen, and a **More** menu.
+- **Highlights** — mark the selection (or the word under a click, or each page segment of a multi-page selection) with `Ctrl+Shift+H`, the toolbar marker, or the More menu; press again to remove. Colours are Yellow, Green, Blue, Pink, Purple, and Orange, stored per mark and persisted with the app state. The wash is rendered as an ink-knockout mask over the page raster, so text stays crisp and readable in every page theme.
+- **Themes** — **Settings** offers System plus named palettes (Catppuccin Mocha/Latte, Nord Dark/Light, Gruvbox Dark/Light, Solarized Dark/Light, Tokyo Night/Day) with a smooth cross-fade. The window/taskbar icon follows the active palette, including OS light/dark switches under System.
 - **Sidebar** — icon-over-label tiles for **Pages**, **Outline**, **Bookmarks**, and **Search** (while active). The thumbnail rail uses an orange selection frame and page badge; the sidebar is keyboard navigable, resizable from 196–340 px with live reflow, and persisted between sessions.
-- **Canvas** — continuous vertical scrolling, lazy background rasterization, smooth cursor-anchored zoom (keyboard shortcuts, presets, fit modes, and `Ctrl+wheel`), text selection and copy, search highlights, page links, and page themes (**Normal**, **Dim**, **Dark**, **Sepia**).
+- **Canvas** — continuous vertical scrolling, lazy background rasterization, smooth cursor-anchored zoom (keyboard shortcuts, presets, fit modes, and `Ctrl+wheel`), text selection and copy, search highlights, page links, user highlights, and page themes (**Normal**, **Dim**, **Dark**, **Sepia**).
 - **Focus mode** — a windowed distraction-free view that hides the toolbar, sidebar, status bar, and scrollbar while keeping the title bar and window frame. Toggle with `Ctrl+Shift+F`, the toolbar button, or the More menu; exit with `Esc`.
 - **Status bar** — filename, page position, zoom, live render/search state while active, and the current page theme when not Normal.
 - **Multi-tab workflow** — open multiple PDFs in tabs, drag files onto the window, or pass paths on the command line.
-- **Persistent state** — remembers the last document and window state in `%APPDATA%\rpdf\state.json`.
+- **Persistent state** — remembers the last document and window state, bookmarks, highlights, and theme in `%APPDATA%\rpdf\state.json`.
 
 The interface follows a dark-first orange-on-black design system with a matching warm light palette when Windows is in light mode. Everything is driven by tokens in [`src/theme.rs`](src/theme.rs) — no mock controls or hard-coded chrome.
 
@@ -46,7 +48,7 @@ The interface follows a dark-first orange-on-black design system with a matching
 
 ### Option 1 — Windows Installer
 
-Download **`rPDF-Setup-0.0.1.exe`** from the [latest release](https://github.com/Hamed-Ej/rpdf/releases/latest) and run it.
+Download **`rPDF-Setup-0.0.2.exe`** from the [latest release](https://github.com/Hamed-Ej/rpdf/releases/latest) and run it.
 
 - Installs per-user to `%LOCALAPPDATA%\Programs\rPDF` — no administrator prompt required.
 - Adds a **Start Menu** shortcut and an optional **Desktop** shortcut.
@@ -78,7 +80,7 @@ To package the installer yourself, install [Inno Setup 6](https://jrsoftware.org
 powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 ```
 
-This produces `dist\rPDF-Setup-0.0.1.exe`. If `ISCC.exe` is not on `PATH` or in a standard install location, set `ISCC_PATH`.
+This produces `dist\rPDF-Setup-0.0.2.exe`. If `ISCC.exe` is not on `PATH` or in a standard install location, set `ISCC_PATH`.
 
 ### Automated releases
 
@@ -88,8 +90,8 @@ This produces `dist\rPDF-Setup-0.0.1.exe`. If `ISCC.exe` is not on `PATH` or in 
 To cut a release, update the version in `Cargo.toml`, add `docs/releases/vX.Y.Z.md`, commit, then tag and push:
 
 ```powershell
-git tag v0.0.1
-git push origin v0.0.1
+git tag v0.0.2
+git push origin v0.0.2
 ```
 
 > **Windows build notes**
@@ -122,6 +124,7 @@ The page field accepts a number and jumps on `Enter` (the first digit replaces t
 | `Ctrl+B` | Open / close the sidebar (and focus it) |
 | `Ctrl+D` | Toggle a bookmark on the current page |
 | `Ctrl+Shift+D` | Cycle the page theme (Normal → Dim → Dark → Sepia) |
+| `Ctrl+Shift+H` | Highlight the selection / word, or remove its highlight |
 | `Ctrl+Shift+F` | Toggle windowed focus mode (chrome hidden, title bar kept) |
 | `F11` | Toggle presentation fullscreen (all chrome hidden) |
 | `Alt+←` | Return to the page before a link jump |
@@ -194,7 +197,8 @@ assets/
 docs/
 ├── screenshot.png       application screenshot used in this README
 ├── releases/
-│   └── v0.0.1.md        release notes for v0.0.1
+│   ├── v0.0.1.md        release notes for v0.0.1
+│   └── v0.0.2.md        release notes for v0.0.2
 └── design/
     └── rpdf-redesign.png  reference mock
 installer/
@@ -202,7 +206,7 @@ installer/
 tools/
 ├── bin/fxc.exe          prebuilt shader-compiler shim
 ├── setup.ps1            rebuilds the fxc shim
-├── build-installer.ps1  builds release + dist\rPDF-Setup-0.0.1.exe
+├── build-installer.ps1  builds release + dist\rPDF-Setup-0.0.2.exe
 └── fxc-shim/            `fxc.exe` replacement for machines without the Windows SDK
 sample.pdf               five-page demo document used by the tests
 ```

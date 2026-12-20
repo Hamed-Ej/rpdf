@@ -32,11 +32,7 @@ impl ReaderView {
         if layout.pages.is_empty() {
             return None;
         }
-        let rail_w = if self.rail_visible() {
-            self.rail_width
-        } else {
-            0.0
-        };
+        let rail_w = self.rail_effective_width();
         let cy = (y - self.chrome_top()) + tab.offset;
         let page = layout.page_at(cy);
         let card = layout.pages[page];
@@ -88,6 +84,7 @@ impl ReaderView {
     ) {
         window.focus(&self.focus_handle, cx);
         self.zoom_menu = false;
+        self.highlight_menu = false;
         self.overflow_menu = false;
         let x = event.position.x.as_f32();
         let y = event.position.y.as_f32();
@@ -240,11 +237,7 @@ impl ReaderView {
         // page lookup is shared by link and text hit-testing, and points over
         // chrome or the sidebar never map into the scrolled document.
         if !self.selecting {
-            let rail_w = if self.rail_visible() {
-                self.rail_width
-            } else {
-                0.0
-            };
+            let rail_w = self.rail_effective_width();
             let status_h = if self.fullscreen || self.focus_mode {
                 0.0
             } else {
@@ -318,7 +311,8 @@ impl ReaderView {
     ) {
         let over = std::mem::take(&mut self.overflow_menu);
         let zoom = std::mem::take(&mut self.zoom_menu);
-        if over || zoom {
+        let highlight = std::mem::take(&mut self.highlight_menu);
+        if over || zoom || highlight {
             cx.notify();
         }
     }
@@ -447,8 +441,14 @@ impl ReaderView {
             cx.notify();
             return;
         }
-        if self.zoom_menu || self.overflow_menu {
+        if self.settings_open {
+            self.settings_open = false;
+            cx.notify();
+            return;
+        }
+        if self.zoom_menu || self.highlight_menu || self.overflow_menu {
             self.zoom_menu = false;
+            self.highlight_menu = false;
             self.overflow_menu = false;
             cx.notify();
             return;
@@ -542,6 +542,7 @@ impl ReaderView {
         }
         window.toggle_fullscreen();
         self.zoom_menu = false;
+        self.highlight_menu = false;
         self.overflow_menu = false;
         self.zoom_edit = None;
         self.zoom_fresh = false;
@@ -584,6 +585,7 @@ impl ReaderView {
         }
         self.focus_mode = on;
         self.zoom_menu = false;
+        self.highlight_menu = false;
         self.overflow_menu = false;
         self.zoom_edit = None;
         self.zoom_fresh = false;
@@ -621,6 +623,15 @@ impl ReaderView {
         self.toggle_bookmark(cx);
     }
 
+    pub(super) fn toggle_highlight_action(
+        &mut self,
+        _: &ToggleHighlight,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_highlight(cx);
+    }
+
     pub(super) fn toggle_rail(
         &mut self,
         _: &ToggleRail,
@@ -630,8 +641,11 @@ impl ReaderView {
         if self.tabs.is_empty() || self.fullscreen || self.focus_mode {
             return;
         }
+        let from = self.rail_fraction();
         self.rail_open = !self.rail_open;
+        self.begin_rail_anim(from);
         self.zoom_menu = false;
+        self.highlight_menu = false;
         self.overflow_menu = false;
 
         if self.rail_open {

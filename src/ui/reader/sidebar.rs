@@ -17,7 +17,7 @@ impl ReaderView {
         if !self.rail_visible() || self.tabs.is_empty() {
             return None;
         }
-        let width = self.rail_width;
+        let width = self.rail_effective_width();
         let height =
             (window.bounds().size.height.as_f32() - CHROME_TOP_H - theme::STATUSBAR_H).max(120.0);
         self.rail_view = height;
@@ -41,6 +41,7 @@ impl ReaderView {
                 .w(px(width))
                 .flex_none()
                 .h_full()
+                .overflow_hidden()
                 .bg(theme.sidebar)
                 .border_r_1()
                 .border_color(theme.hairline)
@@ -121,7 +122,7 @@ impl ReaderView {
     /// width. It lives in the body overlay above both the sidebar and canvas so
     /// the full strip is grabbable on either side of the divider.
     pub(super) fn resize_handle(&self, _theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let left = self.rail_width - RESIZE_HANDLE_W * 0.5;
+        let left = self.rail_effective_width() - RESIZE_HANDLE_W * 0.5;
         div()
             .id("sidebar-resize")
             .absolute()
@@ -236,7 +237,7 @@ impl ReaderView {
         // Visible slice with one item of runway each way.
         let (first, last) = layout.visible_range(offset, offset + height);
         let selection = self.rail_selection;
-        let sidebar_w = self.rail_width;
+        let sidebar_w = self.rail_effective_width();
         let thumb_w = THUMB_W.min(sidebar_w - 32.0).max(80.0);
         let mut items: Vec<AnyElement> = Vec::with_capacity((last + 1).saturating_sub(first));
         // Thumbnails are scheduled by `schedule_tiles` at THUMB_W * dpr;

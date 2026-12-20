@@ -26,6 +26,9 @@ impl ReaderView {
         let count = tab.map(|t| t.doc.page_count()).unwrap_or(0);
         let rail_open = self.rail_open && has_doc;
         let bookmarked = has_doc && self.is_bookmarked(page);
+        let segments = self.highlight_segments();
+        let has_selection = !segments.is_empty();
+        let highlighted = self.segments_touch_highlight(&segments);
         let zoom = if has_doc {
             self.current_scale(window)
         } else {
@@ -108,7 +111,10 @@ impl ReaderView {
                     Some("Ctrl D"),
                     theme,
                 ));
+            } else {
+                left = left.child(toolbar_divider(theme));
             }
+            left = left.child(self.highlight_control(theme, has_selection, highlighted, cx));
         }
 
         // ----------------------------------------------------------- centre
@@ -346,6 +352,180 @@ impl ReaderView {
             .into_any_element()
     }
 
+    /// Highlighter split control: marker toggle plus a colour swatch that
+    /// opens the highlighter colour dropdown. Shown at every toolbar width
+    /// (including compact and minimal) once a document is open.
+    fn highlight_control(
+        &self,
+        theme: Theme,
+        has_selection: bool,
+        highlighted: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.highlight_menu;
+        let color = self.highlight_color;
+        let marker = with_tooltip(
+            icon_button(
+                "toggle-highlight",
+                Icon::Highlighter,
+                if highlighted {
+                    BtnState::Active
+                } else if has_selection {
+                    BtnState::Idle
+                } else {
+                    BtnState::Disabled
+                },
+                theme,
+                cx.listener(|this, _, _, cx| {
+                    this.zoom_menu = false;
+                    this.overflow_menu = false;
+                    this.highlight_menu = false;
+                    this.toggle_highlight(cx);
+                }),
+            ),
+            if highlighted {
+                "Remove highlight"
+            } else {
+                "Highlight selection"
+            },
+            Some("Ctrl Shift H"),
+            theme,
+        );
+        let trigger = div()
+            .id("highlight-color")
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(2.0))
+            .h(px(theme::CONTROL_H))
+            .w(px(34.0))
+            .flex_none()
+            .rounded(px(theme::RADIUS_CONTROL))
+            .when(open, |this| this.bg(theme.accent_dim))
+            .when(!open, |this| this.bg(theme.surface))
+            .cursor_pointer()
+            .hover(move |style| {
+                style.bg(if open {
+                    theme.accent_dim
+                } else {
+                    theme.surface_raised
+                })
+            })
+            .active(move |style| style.bg(theme.pressed))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.highlight_menu = !this.highlight_menu;
+                this.zoom_menu = false;
+                this.overflow_menu = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .size(px(14.0))
+                    .flex_none()
+                    .rounded(px(4.0))
+                    .bg(theme::highlight_swatch(color))
+                    .border_1()
+                    .border_color(theme.hairline),
+            )
+            .child(Icon::element(Icon::ChevronDown, 10.0, theme.muted));
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(theme::SPACE_1))
+            .flex_none()
+            .child(marker)
+            .child(with_tooltip(
+                trigger,
+                format!("Highlighter colour: {}", color.label()),
+                None,
+                theme,
+            ))
+            .when(open, |this| {
+                this.child(deferred(self.highlight_menu_el(theme, cx)).with_priority(20))
+            })
+            .into_any_element()
+    }
+
+    fn highlight_menu_el(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let fade = fade_in(
+            self.highlight_menu_since,
+            MENU_FADE_SECS,
+            self.reduce_motion,
+        );
+        let mut menu = div()
+            .absolute()
+            .top(px(theme::CONTROL_H + theme::SPACE_2))
+            .left_0()
+            .mt(px(-6.0 * (1.0 - fade)))
+            .opacity(fade)
+            .w(px(184.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .p(px(theme::SPACE_1))
+            .rounded(px(theme::RADIUS_PANEL))
+            .bg(theme.surface_raised)
+            .border_1()
+            .border_color(theme.hairline)
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .px(px(theme::SPACE_2))
+                    .pt(px(theme::SPACE_1))
+                    .pb(px(theme::SPACE_1))
+                    .text_size(px(theme::TEXT_CAPTION))
+                    .text_color(theme.muted)
+                    .child("Highlighter colour"),
+            );
+        for color in HighlightColor::ALL {
+            let active = color == self.highlight_color;
+            menu = menu.child(
+                div()
+                    .id(format!("highlight-color-{}", color.slug()))
+                    .flex()
+                    .items_center()
+                    .gap(px(theme::SPACE_2))
+                    .h(px(28.0))
+                    .px(px(theme::SPACE_2))
+                    .flex_none()
+                    .rounded(px(6.0))
+                    .text_size(px(theme::TEXT_LABEL))
+                    .text_color(if active { theme.accent_text } else { theme.ink })
+                    .when(active, |this| this.bg(theme.accent_soft))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_highlight_color(color, cx);
+                    }))
+                    .child(
+                        div()
+                            .size(px(16.0))
+                            .flex_none()
+                            .rounded(px(5.0))
+                            .bg(theme::highlight_swatch(color))
+                            .border_1()
+                            .border_color(theme.hairline),
+                    )
+                    .child(div().flex_1().child(color.label()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(10.0))
+                            .flex_none()
+                            .when(active, |this| {
+                                this.child(div().size(px(4.0)).rounded_full().bg(theme.accent))
+                            }),
+                    ),
+            );
+        }
+        menu.into_any_element()
+    }
+
     fn page_field(&self, theme: Theme, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let tab = self.tabs.get(self.active);
         let current = tab.map(|t| t.page).unwrap_or(0);
@@ -377,6 +557,7 @@ impl ReaderView {
                     cx.stop_propagation();
                     this.overflow_menu = false;
                     this.zoom_menu = false;
+                    this.highlight_menu = false;
                     let current = this.tabs.get(this.active).map(|t| t.page + 1).unwrap_or(1);
                     this.pill_edit = Some(current.to_string());
                     this.pill_fresh = true;
@@ -445,6 +626,7 @@ impl ReaderView {
                         return;
                     }
                     this.zoom_menu = !this.zoom_menu;
+                    this.highlight_menu = false;
                     this.overflow_menu = false;
                     cx.notify();
                 }),
@@ -523,10 +705,13 @@ impl ReaderView {
                 .child(div().flex_1().child(label))
         };
 
+        let fade = fade_in(self.zoom_menu_since, MENU_FADE_SECS, self.reduce_motion);
         let mut menu = div()
             .absolute()
             .top(px(theme::CONTROL_H + theme::SPACE_2))
             .right_0()
+            .mt(px(-6.0 * (1.0 - fade)))
+            .opacity(fade)
             .w(px(188.0))
             .flex()
             .flex_col()
@@ -617,6 +802,7 @@ impl ReaderView {
                 cx.listener(|this, _, _, cx| {
                     this.overflow_menu = !this.overflow_menu;
                     this.zoom_menu = false;
+                    this.highlight_menu = false;
                     cx.notify();
                 }),
             )
@@ -639,6 +825,7 @@ impl ReaderView {
         let has_doc = !self.tabs.is_empty();
         let page = self.tabs.get(self.active).map(|t| t.page).unwrap_or(0);
         let bookmarked = has_doc && self.is_bookmarked(page);
+        let highlighted = self.selection_highlighted();
         let mode = self
             .tabs
             .get(self.active)
@@ -692,10 +879,13 @@ impl ReaderView {
                 })
         };
 
+        let fade = fade_in(self.overflow_since, MENU_FADE_SECS, self.reduce_motion);
         let mut menu = div()
             .absolute()
             .top(px(theme::CONTROL_H + theme::SPACE_2))
             .right_0()
+            .mt(px(-6.0 * (1.0 - fade)))
+            .opacity(fade)
             .w(px(220.0))
             .flex()
             .flex_col()
@@ -771,6 +961,18 @@ impl ReaderView {
                 theme,
                 Rc::new(|this, _, cx| this.toggle_bookmark(cx)),
             ))
+            .child(item(
+                "more-highlight",
+                if highlighted {
+                    "Remove highlight"
+                } else {
+                    "Highlight selection"
+                },
+                Some("Ctrl Shift H"),
+                false,
+                theme,
+                Rc::new(|this, _, cx| this.toggle_highlight(cx)),
+            ))
             .child(menu_divider(theme))
             .child(item(
                 "more-focus",
@@ -803,6 +1005,18 @@ impl ReaderView {
                 false,
                 theme,
                 Rc::new(|this, _, cx| this.close_tab(this.active, cx)),
+            ))
+            .child(menu_divider(theme))
+            .child(item(
+                "more-settings",
+                "Settings…",
+                None,
+                false,
+                theme,
+                Rc::new(|this, _, cx| {
+                    this.settings_open = true;
+                    cx.notify();
+                }),
             ));
         menu.into_any_element()
     }

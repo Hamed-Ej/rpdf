@@ -2,19 +2,19 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::*;
 use gpui::*;
 
 use crate::document::{
-    Document, LinkTarget, ReadingMode, RenderKind, RenderRequest, RenderResult, TILE_SIZE,
-    ThumbKey, TileBase, TileKey, TilePool, default_worker_count, dpr_milli, out_scale_from_micros,
-    out_scale_micros,
+    Document, HighlightMask, LinkTarget, ReadingMode, RenderKind, RenderRequest, RenderResult,
+    TILE_SIZE, ThumbKey, TileBase, TileKey, TilePool, build_highlight_mask, default_worker_count,
+    dpr_milli, out_scale_from_micros, out_scale_micros,
 };
-use crate::state::{self, Bookmark, SavedState, SidebarMode};
+use crate::state::{self, Bookmark, Highlight, HighlightColor, SavedState, SidebarMode};
 use crate::text::{PageText, SearchOptions};
-use crate::theme::{self, Theme};
+use crate::theme::{self, Theme, ThemeKind};
 use crate::ui::layout::{
     MAX_SCALE, MIN_SCALE, PageLayout, ZoomMode, chrome_top_h, fit_scale, page_viewport,
     zoom_anchor_offsets,
@@ -54,6 +54,7 @@ actions!(
         ToggleRail,
         ToggleNight,
         ToggleBookmark,
+        ToggleHighlight,
         GoBack,
         RailUp,
         RailDown,
@@ -118,6 +119,14 @@ const SCROLLBAR_MIN_THUMB: f32 = 36.0;
 const SCROLLBAR_REST_OPACITY: f32 = 0.35;
 /// Time constant of the scrollbar's hover fade, in seconds.
 const FADE_TAU: f32 = 0.055;
+/// Entrance fades: dropdown menus, modal dialogs, tab switches and the
+/// cross-fade when the app theme changes in Settings.
+const MENU_FADE_SECS: f32 = 0.15;
+const DIALOG_FADE_SECS: f32 = 0.18;
+const TAB_FADE_SECS: f32 = 0.22;
+const THEME_ANIM_SECS: f32 = 0.28;
+/// Sidebar open/close slide, full travel.
+const RAIL_ANIM_SECS: f32 = 0.22;
 const RAIL_MIN_W: f32 = theme::SIDEBAR_MIN_W;
 const RAIL_MAX_W: f32 = theme::SIDEBAR_MAX_W;
 /// Thumbnail width inside the sidebar.
@@ -140,13 +149,19 @@ const BOOKMARK_ROW_H: f32 = 28.0;
 /// Width of the invisible strip that resizes the sidebar.
 const RESIZE_HANDLE_W: f32 = 8.0;
 /// Below this window width the secondary toolbar controls collapse so the
-/// document keeps its breathing room.
-const TOOLBAR_COMPACT_W: f32 = 1160.0;
+/// document keeps its breathing room. The left and right groups share the
+/// free space equally (so the pager stays centred), so each side box gets
+/// only half of what is left after the pager; the widest group (right,
+/// ~530 px at full width) therefore needs a ~1400 px window. 1440 leaves
+/// margin for longer page counts (`/ 9999` widens the centre group).
+const TOOLBAR_COMPACT_W: f32 = 1440.0;
 /// Below this window width the zoom percentage field and fit buttons hide.
 const TOOLBAR_MINIMAL_W: f32 = 880.0;
 /// Base pixel caches are bounded independently of the GPU image cache.
 const BASE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const IMAGE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// Cropped highlighter masks are small; bound them independently of tiles.
+const HIGHLIGHT_MASK_BYTES: usize = 24 * 1024 * 1024;
 /// Pages of extracted text kept around the current page after a search ends.
 const TEXT_KEEP_RADIUS: usize = 32;
 /// Distance from the viewport edge where a selection drag starts auto-scroll.
@@ -289,6 +304,17 @@ struct CacheEntry<V> {
     used: u64,
 }
 
+/// Identity of a cropped highlighter mask over one tile. `revision` changes
+/// whenever any highlight or highlighter colour changes, so stale masks are
+/// never reused; `color` keeps marks of different colours distinct.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct HighlightMaskKey {
+    tile: TileKey,
+    mode: ReadingMode,
+    color: HighlightColor,
+    revision: u64,
+}
+
 /// In-flight animated zoom. `scale` is the visual scale for the current frame;
 /// the anchor is a normalised page point held at a canvas point that glides
 /// from `from_*` to `to_*` (fixed for pointer zoom, moving to the centre for a
@@ -323,6 +349,41 @@ fn ease_out_cubic(t: f32) -> f32 {
     1.0 - inv * inv * inv
 }
 
+/// Entrance-fade opacity for an element that appeared at `since`: eases
+/// 0 → 1 over `dur` seconds, and is always 1 with reduced motion.
+fn fade_in(since: Option<Instant>, dur: f32, reduce_motion: bool) -> f32 {
+    if reduce_motion {
+        return 1.0;
+    }
+    match since {
+        Some(start) => ease_out_cubic(start.elapsed().as_secs_f32() / dur),
+        None => 1.0,
+    }
+}
+
+/// Whether an entrance fade is still running (keeps the frame loop going).
+fn fade_active(since: Option<Instant>, dur: f32) -> bool {
+    since.is_some_and(|start| start.elapsed().as_secs_f32() < dur)
+}
+
+/// In-flight app-theme cross-fade in Settings.
+#[derive(Clone, Copy)]
+struct ThemeAnim {
+    from: Theme,
+    to: Theme,
+    started: Instant,
+}
+
+/// In-flight sidebar slide: fraction travels `from` → the `rail_open`
+/// target (1 or 0) over `dur` (proportional to the remaining distance, so
+/// toggling mid-animation retargets smoothly).
+#[derive(Clone, Copy)]
+struct RailAnim {
+    started: Instant,
+    from: f32,
+    dur: f32,
+}
+
 type LayoutCache = RefCell<Option<(f32, f32, f32, Arc<PageLayout>)>>;
 
 /// One open document. Every tab keeps its own page theme, zoom, position,
@@ -352,6 +413,8 @@ struct Tab {
     base_bytes: usize,
     images: HashMap<(RenderKind, ReadingMode), CacheEntry<Arc<RenderImage>>>,
     image_bytes: usize,
+    highlight_masks: HashMap<HighlightMaskKey, CacheEntry<HighlightMask>>,
+    highlight_mask_bytes: usize,
     clock: u64,
     /// GPU textures evicted from the cache, drained in `render` with
     /// `Window::drop_image`.
@@ -427,6 +490,8 @@ impl Tab {
             base_bytes: 0,
             images: HashMap::new(),
             image_bytes: 0,
+            highlight_masks: HashMap::new(),
+            highlight_mask_bytes: 0,
             clock: 0,
             pending_drop: Vec::new(),
             texts: HashMap::new(),
@@ -656,6 +721,72 @@ impl Tab {
         }
     }
 
+    /// Drop all cached highlighter masks (after highlights, their colour or
+    /// the page theme change) and hand the textures back for GPU eviction.
+    fn clear_highlight_masks(&mut self) {
+        for (_, entry) in self.highlight_masks.drain() {
+            self.pending_drop.push(entry.value.image);
+        }
+        self.highlight_mask_bytes = 0;
+    }
+
+    /// Cropped highlighter mask for one tile and one mark colour, built on
+    /// demand from the cached tile image and LRU-cached. Returns `None` when
+    /// no rect lands on the tile or the source tile has not been rendered yet.
+    fn highlight_mask(
+        &mut self,
+        key: TileKey,
+        mode: ReadingMode,
+        color: HighlightColor,
+        revision: u64,
+        rects: &[[u32; 4]],
+    ) -> Option<HighlightMask> {
+        let identity = HighlightMaskKey {
+            tile: key,
+            mode,
+            color,
+            revision,
+        };
+        if let Some(entry) = self.highlight_masks.get_mut(&identity) {
+            self.clock = self.clock.wrapping_add(1);
+            entry.used = self.clock;
+            return Some(entry.value.clone());
+        }
+        let source = self
+            .images
+            .get(&(RenderKind::Tile(key), mode))?
+            .value
+            .clone();
+        let (rgb, alpha) = theme::highlight_wash(color, mode == ReadingMode::Dark);
+        let mask = build_highlight_mask(&source, mode, rects, rgb, alpha)?;
+        let bytes = mask.byte_len();
+        self.clock = self.clock.wrapping_add(1);
+        self.highlight_masks.insert(
+            identity,
+            CacheEntry {
+                value: mask.clone(),
+                bytes,
+                used: self.clock,
+            },
+        );
+        self.highlight_mask_bytes += bytes;
+        while self.highlight_mask_bytes > HIGHLIGHT_MASK_BYTES && self.highlight_masks.len() > 1 {
+            let Some(oldest) = self
+                .highlight_masks
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| *key)
+            else {
+                break;
+            };
+            if let Some(entry) = self.highlight_masks.remove(&oldest) {
+                self.highlight_mask_bytes = self.highlight_mask_bytes.saturating_sub(entry.bytes);
+                self.pending_drop.push(entry.value.image);
+            }
+        }
+        Some(mask)
+    }
+
     /// Install the wanted set and queue whatever is missing, highest priority
     /// first. Cached bases are handed to workers so mode swaps never rasterize
     /// a page twice.
@@ -840,6 +971,8 @@ pub struct ReaderView {
     last_tick: Option<Instant>,
     /// Zoom preset / fit dropdown in the toolbar.
     zoom_menu: bool,
+    /// Highlighter colour dropdown in the toolbar.
+    highlight_menu: bool,
     /// Overflow ("…") menu in the toolbar, holding secondary actions.
     overflow_menu: bool,
     /// Presentation fullscreen: window covers the display and every band of
@@ -866,7 +999,35 @@ pub struct ReaderView {
     external_link: Option<String>,
     /// User bookmarks for the active document (loaded from `Bookmarks`).
     bookmarks: Vec<Bookmark>,
+    /// User highlights across all documents (loaded from `SavedState`).
+    highlights: Vec<Highlight>,
+    /// Highlighter colour chosen for new marks (persisted).
+    highlight_color: HighlightColor,
+    /// Bumped whenever the highlight list changes, invalidating mask caches.
+    highlight_rev: u64,
     last_saved: Option<SavedState>,
+    /// User-selected application theme (Settings dialog).
+    theme_kind: ThemeKind,
+    /// Settings dialog visibility.
+    settings_open: bool,
+    /// Running app-theme cross-fade, if any.
+    theme_anim: Option<ThemeAnim>,
+    /// Entrance timestamps for pop-in surfaces, stamped on their
+    /// closed→open transition in `track_transitions`.
+    prev_zoom_menu: bool,
+    zoom_menu_since: Option<Instant>,
+    prev_highlight_menu: bool,
+    highlight_menu_since: Option<Instant>,
+    prev_overflow_menu: bool,
+    overflow_since: Option<Instant>,
+    prev_settings_open: bool,
+    settings_since: Option<Instant>,
+    prev_link_open: bool,
+    link_since: Option<Instant>,
+    prev_tab_id: Option<u64>,
+    tab_fade_since: Option<Instant>,
+    /// Running sidebar open/close slide, if any.
+    rail_anim: Option<RailAnim>,
     error: Option<SharedString>,
     search: SearchState,
     search_focus: FocusHandle,
@@ -887,6 +1048,10 @@ pub struct ReaderView {
     /// Re-renders the title bar when the window is maximized or restored.
     window_bounds_subscription: Option<Subscription>,
     window_maximized: bool,
+    /// Palette the installed window icon was painted for.
+    icon_key: Option<(u32, u32)>,
+    /// Repaints when Windows switches light/dark while `ThemeKind::System` is active.
+    appearance_subscription: Option<Subscription>,
 }
 
 impl ReaderView {
@@ -914,6 +1079,7 @@ impl ReaderView {
             KeyBinding::new("ctrl-shift-d", ToggleNight, Some("Rpdf")),
             KeyBinding::new("ctrl-shift-f", ToggleFocusMode, Some("Rpdf")),
             KeyBinding::new("ctrl-d", ToggleBookmark, Some("Rpdf")),
+            KeyBinding::new("ctrl-shift-h", ToggleHighlight, Some("Rpdf")),
             KeyBinding::new("alt-left", GoBack, Some("Rpdf")),
             KeyBinding::new("f11", ToggleFullscreen, Some("Rpdf")),
             KeyBinding::new("ctrl-f", SearchOpen, Some("Rpdf")),
@@ -966,6 +1132,7 @@ impl ReaderView {
             scroll_tau: WHEEL_TAU,
             last_tick: None,
             zoom_menu: false,
+            highlight_menu: false,
             overflow_menu: false,
             fullscreen: false,
             focus_mode: false,
@@ -977,7 +1144,26 @@ impl ReaderView {
             pill_focus: cx.focus_handle(),
             external_link: None,
             bookmarks: saved.bookmarks.clone(),
+            highlights: saved.highlights.clone(),
+            highlight_color: saved.highlight_color,
+            highlight_rev: 0,
             last_saved: None,
+            theme_kind: saved.theme,
+            settings_open: false,
+            theme_anim: None,
+            prev_zoom_menu: false,
+            zoom_menu_since: None,
+            prev_highlight_menu: false,
+            highlight_menu_since: None,
+            prev_overflow_menu: false,
+            overflow_since: None,
+            prev_settings_open: false,
+            settings_since: None,
+            prev_link_open: false,
+            link_since: None,
+            prev_tab_id: None,
+            tab_fade_since: None,
+            rail_anim: None,
             error: None,
             search: SearchState::default(),
             search_focus: cx.focus_handle(),
@@ -994,6 +1180,8 @@ impl ReaderView {
             schedule_key: None,
             window_bounds_subscription: None,
             window_maximized: false,
+            icon_key: None,
+            appearance_subscription: None,
         };
 
         if initial_paths.is_empty() {
@@ -1021,10 +1209,53 @@ impl ReaderView {
         &self.focus_handle
     }
 
-    /// Whether the sidebar occupies layout space and is painted. Hidden in
+    /// Sidebar progress: 0 fully closed, 1 fully open, animating between
+    /// on toggle. Always 0 in fullscreen/focus mode, where the sidebar is
+    /// not part of the layout at all.
+    pub(super) fn rail_fraction(&self) -> f32 {
+        if self.fullscreen || self.focus_mode {
+            return 0.0;
+        }
+        let target = if self.rail_open { 1.0 } else { 0.0 };
+        match self.rail_anim {
+            Some(anim) => {
+                let t = anim.started.elapsed().as_secs_f32() / anim.dur.max(0.001);
+                if t >= 1.0 {
+                    target
+                } else {
+                    anim.from + (target - anim.from) * ease_out_cubic(t)
+                }
+            }
+            None => target,
+        }
+    }
+
+    /// Sidebar width on screen right now (full width × progress).
+    pub(super) fn rail_effective_width(&self) -> f32 {
+        self.rail_width * self.rail_fraction()
+    }
+
+    /// Begin sliding toward the current `rail_open` target from fraction
+    /// `from` (captured before the toggle flipped the target).
+    fn begin_rail_anim(&mut self, from: f32) {
+        let target = if self.rail_open { 1.0 } else { 0.0 };
+        let dist = (target - from).abs();
+        if self.reduce_motion || dist < 0.001 {
+            self.rail_anim = None;
+        } else {
+            self.rail_anim = Some(RailAnim {
+                started: Instant::now(),
+                from,
+                dur: RAIL_ANIM_SECS * dist,
+            });
+        }
+    }
+
+    /// Whether the sidebar occupies layout space and is painted. True
+    /// throughout the close animation until fully collapsed. Hidden in
     /// both fullscreen presentation mode and windowed focus mode.
     pub(super) fn rail_visible(&self) -> bool {
-        self.rail_open && !self.fullscreen && !self.focus_mode
+        self.rail_fraction() > 0.001
     }
 
     /// Fixed chrome height above the canvas in window coordinates. Zero in
@@ -1048,8 +1279,8 @@ impl ReaderView {
         page_viewport(
             size.width.as_f32(),
             size.height.as_f32(),
-            self.rail_open,
-            self.rail_width,
+            self.rail_visible(),
+            self.rail_effective_width(),
             self.fullscreen,
             self.focus_mode,
         )
@@ -1133,6 +1364,9 @@ impl ReaderView {
             sidebar_width: self.rail_width,
             sidebar_mode: self.sidebar_tab.to_mode(),
             bookmarks: self.bookmarks.clone(),
+            highlights: self.highlights.clone(),
+            highlight_color: self.highlight_color,
+            theme: self.theme_kind,
             ..SavedState::default()
         };
         let Some(tab) = self.tabs.get(self.active) else {
@@ -1159,6 +1393,9 @@ impl ReaderView {
             sidebar_width: chrome.sidebar_width,
             sidebar_mode: chrome.sidebar_mode,
             bookmarks: chrome.bookmarks,
+            highlights: chrome.highlights,
+            highlight_color: chrome.highlight_color,
+            theme: self.theme_kind,
         }
     }
 
@@ -1208,6 +1445,126 @@ impl ReaderView {
             self.bookmarks.sort_by_key(|b| b.page);
         }
         self.persist_state();
+        cx.notify();
+    }
+
+    /// Inclusive cell ranges `(page, start, end)` covered by the current
+    /// selection, or the word under a plain click. Empty when there is no
+    /// text to mark (no selection, no extracted text, or a click on
+    /// whitespace).
+    fn highlight_segments(&self) -> Vec<(usize, u32, u32)> {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return Vec::new();
+        };
+        let Some(selection) = tab.selection else {
+            return Vec::new();
+        };
+        if selection.is_empty() {
+            let pos = selection.focus;
+            let Some(text) = tab.texts.get(&pos.page) else {
+                return Vec::new();
+            };
+            if text
+                .cells
+                .get(pos.cell as usize)
+                .is_none_or(|cell| cell.ch.is_whitespace())
+            {
+                return Vec::new();
+            }
+            let (start, end) = text.word_at(pos.cell);
+            return vec![(pos.page, start, end)];
+        }
+        let (a, b) = selection.ordered();
+        let mut segments = Vec::new();
+        for page in a.page..=b.page {
+            let Some(text) = tab.texts.get(&page) else {
+                continue;
+            };
+            if let Some((start, end)) = selection_range_on_page(selection, page, text.cells.len()) {
+                segments.push((page, start, end));
+            }
+        }
+        segments
+    }
+
+    /// Whether any highlight in the active document touches these segments,
+    /// matching the toggle action's remove condition.
+    fn segments_touch_highlight(&self, segments: &[(usize, u32, u32)]) -> bool {
+        if segments.is_empty() {
+            return false;
+        }
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        let path = tab.path_display.as_str();
+        segments.iter().any(|&(page, start, end)| {
+            self.highlights.iter().any(|highlight| {
+                highlight.path == path
+                    && highlight.page == page + 1
+                    && highlight.start <= end
+                    && start <= highlight.end
+            })
+        })
+    }
+
+    /// Whether the current selection (or the word under the caret) touches an
+    /// existing highlight, so the toolbar button and More menu offer removal.
+    fn selection_highlighted(&self) -> bool {
+        let segments = self.highlight_segments();
+        self.segments_touch_highlight(&segments)
+    }
+
+    /// `Ctrl+Shift+H` / the toolbar marker / More menu: highlight the current
+    /// selection (or the word under a plain click), or remove every highlight
+    /// it touches. Purely an overlay + state entry, so it is instant, costs no
+    /// re-render and never modifies the PDF on disk.
+    fn toggle_highlight(&mut self, cx: &mut Context<Self>) {
+        let segments = self.highlight_segments();
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if segments.is_empty() {
+            return;
+        }
+        let color = self.highlight_color;
+        let path = tab.path_display.to_string();
+        let touches = |highlight: &Highlight| {
+            highlight.path == path
+                && segments.iter().any(|&(page, start, end)| {
+                    highlight.page == page + 1 && highlight.start <= end && start <= highlight.end
+                })
+        };
+        if self.highlights.iter().any(touches) {
+            self.highlights.retain(|highlight| !touches(highlight));
+        } else {
+            let added = segments.into_iter().map(|(page, start, end)| Highlight {
+                path: path.clone(),
+                page: page + 1,
+                start,
+                end,
+                color,
+            });
+            self.highlights.extend(added);
+            self.highlights.sort_by(|a, b| {
+                (a.path.as_str(), a.page, a.start).cmp(&(b.path.as_str(), b.page, b.start))
+            });
+        }
+        self.highlight_rev = self.highlight_rev.wrapping_add(1);
+        for tab in &mut self.tabs {
+            tab.clear_highlight_masks();
+        }
+        self.persist_state();
+        cx.notify();
+    }
+
+    /// Choose the highlighter colour used for new marks. Existing marks keep
+    /// the colour they were made with; the selection is persisted.
+    fn set_highlight_color(&mut self, color: HighlightColor, cx: &mut Context<Self>) {
+        self.highlight_menu = false;
+        if self.highlight_color != color {
+            self.highlight_color = color;
+            self.persist_state();
+        }
         cx.notify();
     }
 
@@ -1320,6 +1677,7 @@ impl ReaderView {
         self.zoom_edit = None;
         self.zoom_fresh = false;
         self.zoom_menu = false;
+        self.highlight_menu = false;
         self.overflow_menu = false;
         self.search_refresh_for_active(true, cx);
         self.persist_state();
@@ -1337,9 +1695,13 @@ impl ReaderView {
         for (_, entry) in removed.images.drain() {
             self.gpu_drops.push(entry.value);
         }
+        for (_, entry) in removed.highlight_masks.drain() {
+            self.gpu_drops.push(entry.value.image);
+        }
         if self.tabs.is_empty() {
             self.active = 0;
             self.rail_open = false;
+            self.rail_anim = None;
             self.rail_selection = None;
             self.rail_page = None;
             self.reset_search();
@@ -1372,6 +1734,7 @@ impl ReaderView {
             return;
         }
         tab.mode = mode;
+        tab.clear_highlight_masks();
         tab.invalidate_queue();
         self.persist_state();
         cx.notify();

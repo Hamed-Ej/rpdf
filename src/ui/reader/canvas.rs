@@ -254,13 +254,6 @@ impl ReaderView {
     }
 
     fn zoom_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (width, height) = self.canvas_size(window);
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
-        // Compound wheel deltas against the target scale, not the lagging
-        // animated frame, so trackpad gestures respond at full speed.
-        let current = tab.target_scale(width, height);
         let factor = match event.delta {
             ScrollDelta::Lines(lines) => ZOOM_STEP.powf(lines.y),
             ScrollDelta::Pixels(delta) => (delta.y.as_f32() * WHEEL_ZOOM_SENSITIVITY).exp(),
@@ -268,19 +261,53 @@ impl ReaderView {
         if !factor.is_finite() || (factor - 1.0).abs() < 1e-6 {
             return;
         }
+        self.zoom_by_factor(factor, event.position, window, cx);
+    }
+
+    /// Trackpad pinch-to-zoom: `delta` is the relative scale change since the
+    /// previous gesture event (0.1 = zoom in 10%), and `position` the pinch
+    /// centre in window coordinates.
+    pub(super) fn on_pinch(
+        &mut self,
+        event: &PinchEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.phase == TouchPhase::Ended {
+            return;
+        }
+        let factor = 1.0 + event.delta;
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        self.zoom_by_factor(factor, event.position, window, cx);
+        cx.stop_propagation();
+    }
+
+    /// Zoom by a relative `factor` around a window-coordinate `position`.
+    /// Compounds against the target scale, not the lagging animated frame,
+    /// so continuous gestures respond at full speed.
+    fn zoom_by_factor(
+        &mut self,
+        factor: f32,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (width, height) = self.canvas_size(window);
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let current = tab.target_scale(width, height);
         let next = (current * factor).clamp(MIN_SCALE, MAX_SCALE);
         if (next - current).abs() < 0.000_2 {
             return;
         }
         // Pointer position in canvas coordinates: remove the header and the
         // sidebar's width when it is open.
-        let rail_w = if self.rail_visible() {
-            self.rail_width
-        } else {
-            0.0
-        };
-        let pointer_x = (event.position.x.as_f32() - rail_w).clamp(0.0, width);
-        let pointer_y = (event.position.y.as_f32() - self.chrome_top()).clamp(0.0, height);
+        let rail_w = self.rail_effective_width();
+        let pointer_x = (position.x.as_f32() - rail_w).clamp(0.0, width);
+        let pointer_y = (position.y.as_f32() - self.chrome_top()).clamp(0.0, height);
         self.set_zoom(
             ZoomMode::Fixed,
             next,
@@ -412,6 +439,27 @@ impl ReaderView {
             .tabs
             .get(self.active)
             .is_some_and(|tab| tab.zoom_deadline.is_some())
+        {
+            animating = true;
+        }
+
+        if let Some(anim) = self.rail_anim {
+            if anim.started.elapsed().as_secs_f32() >= anim.dur {
+                self.rail_anim = None;
+            } else {
+                animating = true;
+            }
+        }
+
+        // Keep the frame loop alive while entrance fades or the theme
+        // cross-fade are still running.
+        if self.theme_anim.is_some()
+            || fade_active(self.zoom_menu_since, MENU_FADE_SECS)
+            || fade_active(self.highlight_menu_since, MENU_FADE_SECS)
+            || fade_active(self.overflow_since, MENU_FADE_SECS)
+            || fade_active(self.settings_since, DIALOG_FADE_SECS)
+            || fade_active(self.link_since, DIALOG_FADE_SECS)
+            || fade_active(self.tab_fade_since, TAB_FADE_SECS)
         {
             animating = true;
         }
@@ -1021,6 +1069,21 @@ impl ReaderView {
             .clone()
             .map(|index| self.tabs[active].texts.get(&index).cloned())
             .collect();
+        // Highlights for the active document, bucketed by 0-based page, so
+        // the page loop only touches the visible ones.
+        let highlights_by_page: HashMap<usize, Vec<(u32, u32, HighlightColor)>> = {
+            let path = self.tabs[active].path_display.as_str();
+            let mut map: HashMap<usize, Vec<(u32, u32, HighlightColor)>> = HashMap::new();
+            for highlight in &self.highlights {
+                if highlight.path == path {
+                    map.entry(highlight.page.saturating_sub(1))
+                        .or_default()
+                        .push((highlight.start, highlight.end, highlight.color));
+                }
+            }
+            map
+        };
+        let highlight_rev = self.highlight_rev;
 
         let out_scale = out_scale_from_micros(tile_out_micros);
         let tile_step_css = if out_scale > 0.0 {
@@ -1033,6 +1096,19 @@ impl ReaderView {
         let draw_y0 = offset - tile_step_css;
         let draw_y1 = offset + height + tile_step_css;
 
+        // Pages fade in on document/tab switch; tile placeholders pulse
+        // gently while their raster is still being produced.
+        let page_fade = fade_in(self.tab_fade_since, TAB_FADE_SECS, self.reduce_motion);
+        let skeleton_pulse = if self.reduce_motion {
+            1.0
+        } else {
+            let secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f32())
+                .unwrap_or(0.0);
+            0.72 + 0.28 * (secs * 5.0).sin()
+        };
+        let mut any_missing = false;
         let mut pages: Vec<AnyElement> = Vec::with_capacity(visible_len);
         let mut fallback_scales: Option<HashMap<usize, u32>> = None;
         for (page_slot, index) in visible.clone().enumerate() {
@@ -1041,6 +1117,31 @@ impl ReaderView {
             };
             let card_left = page.x - offset_x;
             let card_top = page.top - offset;
+
+            let text = texts.get(page_slot).and_then(|text| text.as_deref());
+            // Highlight line rects for this page, grouped by mark colour so
+            // each tile gets one ink-preserving mask per colour it contains.
+            let highlight_rects: Vec<(HighlightColor, Vec<[f32; 4]>)> =
+                match (text, highlights_by_page.get(&index)) {
+                    (Some(text), Some(ranges)) => {
+                        let mut groups: Vec<(HighlightColor, Vec<[f32; 4]>)> = Vec::new();
+                        for &(start, end, color) in ranges {
+                            let rects = text.range_rects(start, end);
+                            if rects.is_empty() {
+                                continue;
+                            }
+                            if let Some((_, existing)) =
+                                groups.iter_mut().find(|(candidate, _)| *candidate == color)
+                            {
+                                existing.extend(rects);
+                            } else {
+                                groups.push((color, rects));
+                            }
+                        }
+                        groups
+                    }
+                    _ => Vec::new(),
+                };
 
             let (cols, rows) = doc.tile_grid(index, out_scale);
             let rx0 = draw_x0.max(page.x);
@@ -1076,8 +1177,20 @@ impl ReaderView {
                                 else {
                                     continue;
                                 };
-                                exact_elements
-                                    .push(tile_image_element(image, left, top, tile_w, tile_h));
+                                exact_elements.extend(tile_layers(
+                                    &mut self.tabs[active],
+                                    key,
+                                    image,
+                                    TileRect {
+                                        left,
+                                        top,
+                                        width: tile_w,
+                                        height: tile_h,
+                                    },
+                                    mode,
+                                    highlight_rev,
+                                    &highlight_rects,
+                                ));
                             }
                             None => missing.push(key),
                         }
@@ -1086,6 +1199,7 @@ impl ReaderView {
             }
             let mut tile_elements: Vec<AnyElement> = Vec::new();
             if !missing.is_empty() {
+                any_missing = true;
                 // Placeholder for any tile still rendering; the previous
                 // scale's raster (when cached) is layered over it so the page
                 // stays whole instead of flashing the card background.
@@ -1100,6 +1214,7 @@ impl ReaderView {
                                 .top(px(top))
                                 .w(px(tile_w + 1.0))
                                 .h(px(tile_h + 1.0))
+                                .opacity(skeleton_pulse)
                                 .bg(theme.skeleton)
                                 .into_any_element(),
                         );
@@ -1154,8 +1269,20 @@ impl ReaderView {
                                 else {
                                     continue;
                                 };
-                                tile_elements
-                                    .push(tile_image_element(image, left, top, tile_w, tile_h));
+                                tile_elements.extend(tile_layers(
+                                    &mut self.tabs[active],
+                                    key,
+                                    image,
+                                    TileRect {
+                                        left,
+                                        top,
+                                        width: tile_w,
+                                        height: tile_h,
+                                    },
+                                    mode,
+                                    highlight_rev,
+                                    &highlight_rects,
+                                ));
                             }
                         }
                     }
@@ -1166,7 +1293,6 @@ impl ReaderView {
             }
 
             let mut overlay: Vec<AnyElement> = Vec::new();
-            let text = texts.get(page_slot).and_then(|text| text.as_deref());
             if let Some(text) = text
                 && let Some(hits) = hits_by_page.get(page_slot)
             {
@@ -1229,6 +1355,11 @@ impl ReaderView {
             );
         }
 
+        if any_missing {
+            // Keep frames coming so the skeleton pulse animates.
+            window.request_animation_frame();
+        }
+
         let indicator = if self.fullscreen || self.focus_mode {
             None
         } else {
@@ -1250,8 +1381,10 @@ impl ReaderView {
                     .left_0()
                     .size_full()
                     .overflow_hidden()
+                    .opacity(page_fade)
                     .cursor(self.hover_cursor)
                     .on_scroll(cx.listener(Self::on_wheel))
+                    .on_pinch(cx.listener(Self::on_pinch))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
                     .children(pages),
             )
@@ -1304,6 +1437,74 @@ fn tile_image_element(
         .top(px(top))
         .child(img(image).w(px(width)).h(px(height)))
         .into_any_element()
+}
+
+/// Placement of one tile inside its page card, in page-card CSS pixels.
+struct TileRect {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+}
+
+/// One rendered tile followed by its ink-preserving highlighter masks (one
+/// per mark colour present on the tile), all at the same page-card geometry.
+fn tile_layers(
+    tab: &mut Tab,
+    key: TileKey,
+    image: Arc<RenderImage>,
+    rect: TileRect,
+    mode: ReadingMode,
+    revision: u64,
+    highlight_rects: &[(HighlightColor, Vec<[f32; 4]>)],
+) -> Vec<AnyElement> {
+    let TileRect {
+        left,
+        top,
+        width,
+        height,
+    } = rect;
+    let mut out = Vec::new();
+    let size = image.size(0);
+    let src_w = size.width.0.max(0) as u32;
+    let src_h = size.height.0.max(0) as u32;
+    out.push(tile_image_element(image.clone(), left, top, width, height));
+    if highlight_rects.is_empty() || src_w == 0 || src_h == 0 {
+        return out;
+    }
+    let out_scale = key.out_scale();
+    if out_scale <= 0.0 {
+        return out;
+    }
+    let origin_x = f32::from(key.tile.0) * TILE_SIZE as f32;
+    let origin_y = f32::from(key.tile.1) * TILE_SIZE as f32;
+    let sw = src_w as f32;
+    let sh = src_h as f32;
+    let sx = width / sw;
+    let sy = height / sh;
+    for (color, page_rects) in highlight_rects {
+        let mut local: Vec<[u32; 4]> = Vec::with_capacity(page_rects.len());
+        for rect in page_rects {
+            let x0 = (rect[0] * out_scale - origin_x).floor().clamp(0.0, sw) as u32;
+            let x1 = (rect[2] * out_scale - origin_x).ceil().clamp(0.0, sw) as u32;
+            let y0 = (rect[1] * out_scale - origin_y).floor().clamp(0.0, sh) as u32;
+            let y1 = (rect[3] * out_scale - origin_y).ceil().clamp(0.0, sh) as u32;
+            if x1 > x0 && y1 > y0 {
+                local.push([x0, y0, x1, y1]);
+            }
+        }
+        if local.is_empty() {
+            continue;
+        }
+        if let Some(mask) = tab.highlight_mask(key, mode, *color, revision, &local) {
+            let ml = left + mask.x as f32 * sx;
+            let mt = top + mask.y as f32 * sy;
+            let mw = mask.width as f32 * sx;
+            let mh = mask.height as f32 * sy;
+            out.push(tile_image_element(mask.image, ml, mt, mw, mh));
+        }
+    }
+    out
 }
 
 /// Position and size of a tile inside its page card, in page-card CSS pixels.
