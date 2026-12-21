@@ -18,11 +18,15 @@ Just a GPU-rendered native window and a pure-Rust PDF rasterizer.
 
 </div>
 
-![rPDF reading a PDF in the dark theme](docs/screenshot.png)
+![rPDF with the Graphite theme, compact toolbar and page thumbnails](docs/screenshot.png)
 
 ## Overview
 
-rPDF is a quiet, dark-first PDF reader designed around a single focused window. It combines the speed and precision of a native desktop application with a modern, keyboard-friendly interface and a warm orange-on-black palette.
+rPDF opens each PDF in its own tab. Press **Ctrl+K** to find a command, switch documents, or jump to a heading. Press **Ctrl+Shift+A** to preview a theme on the page you’re reading.
+
+| Find a command | Preview a theme |
+| --- | --- |
+| ![Command palette over the reader](docs/design/commands.png) | ![Live theme preview](docs/design/theme-preview.png) |
 
 - **Pure native rendering** — GPU-accelerated UI via [GPUI](https://gpui.rs), with pages rasterized by [hayro](https://github.com/LaurenzV/hayro).
 - **Crisp at any zoom** — tile-based rendering at the exact effective scale for sharp text at 1:1 device pixels.
@@ -32,23 +36,24 @@ rPDF is a quiet, dark-first PDF reader designed around a single focused window. 
 ## Features
 
 - **Title bar** — app mark and wordmark, document tabs with PDF badges, `+` to open another file, and native caption buttons. The taskbar/Alt-Tab icon is repainted in the active palette's accent.
-- **Toolbar** — sidebar toggle, inline search, page bookmark, highlighter split control (marker toggle plus a six-colour dropdown), centred pager, zoom controls with presets, copy-page-text, fit-width/fit-page, focus mode, fullscreen, and a **More** menu.
+- **Toolbar** - Sidebar, search and highlight controls, a centred pager, zoom and More. Open More for fit modes, page themes, copy page text, focus mode and fullscreen.
+- **Commands** - Press `Ctrl+K` or choose More → Commands. Type an action, tab name, outline heading or page number. Use ↑ and ↓ to choose, Enter to run and Esc to cancel.
 - **Highlights** — mark the selection (or the word under a click, or each page segment of a multi-page selection) with `Ctrl+Shift+H`, the toolbar marker, or the More menu; press again to remove. Colours are Yellow, Green, Blue, Pink, Purple, and Orange, stored per mark and persisted with the app state. The wash is rendered as an ink-knockout mask over the page raster, so text stays crisp and readable in every page theme.
 - **Themes** — **Settings** offers System plus named palettes (Catppuccin Mocha/Latte, Nord Dark/Light, Gruvbox Dark/Light, Solarized Dark/Light, Tokyo Night/Day) with a smooth cross-fade. The window/taskbar icon follows the active palette, including OS light/dark switches under System.
-- **Sidebar** — icon-over-label tiles for **Pages**, **Outline**, **Bookmarks**, and **Search** (while active). The thumbnail rail uses an orange selection frame and page badge; the sidebar is keyboard navigable, resizable from 196–340 px with live reflow, and persisted between sessions.
+- **Sidebar** - Switch between Pages, Outline, Bookmarks and active search results. Drag the divider to resize, or drag 24 px past the minimum to collapse. Press `Ctrl+B` to reopen it.
 - **Canvas** — continuous vertical scrolling and horizontal panning, lazy background rasterization, smooth cursor-anchored zoom (keyboard shortcuts, presets, fit modes, and `Ctrl+wheel`), text selection and copy, search highlights, page links, user highlights, and page themes (**Normal**, **Dim**, **Dark**, **Sepia**).
-- **Focus mode** — a windowed distraction-free view that hides the toolbar, sidebar, status bar, and scrollbar while keeping the title bar and window frame. Toggle with `Ctrl+Shift+F`, the toolbar button, or the More menu; exit with `Esc`.
-- **Status bar** — filename, page position, zoom, live render/search state while active, and the current page theme when not Normal.
+- **Focus mode** — a windowed distraction-free view that hides the toolbar, sidebar, floating status, and scrollbar while keeping the title bar and window frame. Toggle with `Ctrl+Shift+F`, the command palette, or the More menu; exit with `Esc`.
+- **Floating status** shows page and zoom for 2.5 seconds after navigation, plus active search results, rendering progress, non-default page themes and update notices.
 - **Multi-tab workflow** — open multiple PDFs in tabs, drag files onto the window, or pass paths on the command line.
 - **Persistent state** — remembers the last document and window state, bookmarks, highlights, and theme in `%APPDATA%\rpdf\state.json`.
 
-The interface follows a dark-first orange-on-black design system with a matching warm light palette when Windows is in light mode. Everything is driven by tokens in [`src/theme.rs`](src/theme.rs) — no mock controls or hard-coded chrome.
+In Settings, choose **System** to follow Windows with separate dark and light themes. Graphite and Zinc are the defaults. Choose Ember for the original warm colours. Select **Dark** or **Light** to pin one appearance.
 
 ## Installation
 
 ### Option 1 — Windows Installer
 
-Download **`rPDF-Setup-0.0.3.exe`** from the [latest release](https://github.com/Hamed-Ej/rpdf/releases/latest) and run it.
+Download **`rPDF-Setup-0.0.4.exe`** from the [latest release](https://github.com/Hamed-Ej/rpdf/releases/latest) and run it.
 
 - Installs per-user to `%LOCALAPPDATA%\Programs\rPDF` — no administrator prompt required.
 - Adds a **Start Menu** shortcut and an optional **Desktop** shortcut.
@@ -103,7 +108,7 @@ opens the bundled sample in a separate window, exercises zoom, horizontal
 scrolling, the sidebar, search, resizing and settings, then exits. The test
 ignores saved reader settings and leaves them unchanged.
 
-Inspect the seven PNGs in `target/visual-tests`. Compare `zoom.png` with
+Inspect the captured PNGs in `target/visual-tests`. Compare `zoom.png` with
 `pan.png` for sideways movement and check `compact.png` for clipped controls.
 GPUI captures the rendered application scene directly. Native dialogs, OS
 window decorations and physical mouse or keyboard delivery are outside this test.
@@ -114,7 +119,7 @@ To package the installer yourself, install [Inno Setup 6](https://jrsoftware.org
 powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 ```
 
-This produces `dist\rPDF-Setup-0.0.3.exe`. If `ISCC.exe` is not on `PATH` or in a standard install location, set `ISCC_PATH`.
+This produces `dist\rPDF-Setup-0.0.4.exe`. If `ISCC.exe` is not on `PATH` or in a standard install location, set `ISCC_PATH`.
 
 ### Automated releases
 
@@ -124,8 +129,8 @@ This produces `dist\rPDF-Setup-0.0.3.exe`. If `ISCC.exe` is not on `PATH` or in 
 To cut a release, update the version in `Cargo.toml`, add `docs/releases/vX.Y.Z.md`, commit, then tag and push:
 
 ```powershell
-git tag v0.0.3
-git push origin v0.0.3
+git tag v0.0.4
+git push origin v0.0.4
 ```
 
 > **Windows build notes**
@@ -142,6 +147,14 @@ The page field accepts a number and jumps on `Enter` (the first digit replaces t
 
 ### Keyboard shortcuts
 
+Open **Settings → Shortcuts** or search Commands for **Keyboard shortcuts**.
+Click an action and press Ctrl or Alt with a letter or digit, optionally with Shift,
+or choose F1–F12. If another action uses that shortcut, review the proposed
+swap and click **Overwrite** or press Enter. Esc cancels without changing either
+binding. Other changes apply immediately. Reset
+restores a single action and Reset all restores the defaults. Editing and
+navigation shortcuts stay fixed. The table lists the defaults.
+
 | Key | Action |
 |---|---|
 | `Ctrl+O`, `Ctrl+T`, `+` button | Open a PDF in a new tab |
@@ -156,6 +169,9 @@ The page field accepts a number and jumps on `Enter` (the first digit replaces t
 | Wheel | Smooth scroll (eased, trackpads included) |
 | Shift+wheel, sideways swipe, or drag the bottom scrollbar | Pan horizontally when the page is wider than the viewport |
 | Scrollbar drag / track click | Scrub the document directly |
+| `Ctrl+G` | Jump to a page |
+| `Ctrl+Shift+A` | Preview themes with the arrow keys, then Enter to save or Esc to cancel |
+| `Ctrl+K` | Search commands, tabs, headings or pages |
 | `Ctrl+B` | Open / close the sidebar (and focus it) |
 | `Ctrl+D` | Toggle a bookmark on the current page |
 | `Ctrl+Shift+D` | Cycle the page theme (Normal → Dim → Dark → Sepia) |
@@ -176,9 +192,9 @@ The page field accepts a number and jumps on `Enter` (the first digit replaces t
 
 ## Performance
 
-- **Off the UI thread, on demand.** Pages render as exact-scale tiles on persistent worker pools; each worker keeps its rasterizer glyph resources warm across jobs, and results arrive in coalesced batches under a single UI update.
+- **Off the UI thread, on demand.** Pages render as exact-scale tiles on a single worker pool shared across tabs; each worker keeps its rasterizer glyph resources warm across jobs, and results arrive in coalesced batches under a single UI update.
 - **Cheap frames.** Page layout, sidebar thumbnail geometry, and chrome strings are cached and shared (`Arc` / `SharedString`), the tile scheduler skips idle frames, SVG icons come from an embedded asset source, and state is written only when navigation or zoom settles.
-- **Bounded memory.** Base rasters and GPU textures use bounded LRU caches; extracted text is lazy, full-document search text is trimmed back to the local reading window when search closes, and closed tabs release their textures immediately.
+- **Bounded memory.** Normal images double as the source for page themes. The active tab has a 96 MiB image budget and the previous tab keeps up to 16 MiB. Older tabs release their images. Extracted text is lazy, full-document search text is trimmed back to the local reading window when search closes, and closed tabs release their textures immediately.
 - **Fast pixel work.** Page themes convert from cached light pixels with dedicated per-mode loops, lookup tables for Dim/Dark, and direct BGRA swizzles; rasterizer output is copied once from hayro with no image encode/decode round trip.
 - **Small release binary.** Thin LTO and symbol stripping keep the Windows release executable compact (~22 MB).
 
@@ -215,7 +231,8 @@ src/
         ├── titlebar.rs  window title bar, tabs, window controls
         ├── toolbar.rs   toolbar, zoom dropdown, More menu
         ├── sidebar.rs   Pages/Outline/Bookmarks/Search panels, resize handle
-        ├── statusbar.rs bottom status bar
+        ├── statusbar.rs floating status
+        ├── palette.rs   command search and navigation
         ├── canvas.rs    page virtualizer, rendering, scrollbar, links
         ├── search.rs    inline search field and hit index
         ├── dialogs.rs   external-link and error dialogs
@@ -233,15 +250,19 @@ docs/
 ├── screenshot.png       application screenshot used in this README
 ├── releases/
 │   ├── v0.0.1.md        release notes for v0.0.1
-│   └── v0.0.3.md        release notes for v0.0.3
+│   ├── v0.0.2.md        release notes for v0.0.2
+│   ├── v0.0.3.md        release notes for v0.0.3
+│   └── v0.0.4.md        release notes for v0.0.4
 └── design/
+    ├── commands.png     command palette
+    ├── theme-preview.png  theme picker
     └── rpdf-redesign.png  reference mock
 installer/
 └── rpdf.iss             Inno Setup installer script
 tools/
 ├── bin/fxc.exe          prebuilt shader-compiler shim
 ├── setup.ps1            rebuilds the fxc shim
-├── build-installer.ps1  builds release + dist\rPDF-Setup-0.0.3.exe
+├── build-installer.ps1  builds release + dist\rPDF-Setup-0.0.4.exe
 └── fxc-shim/            `fxc.exe` replacement for machines without the Windows SDK
 sample.pdf               five-page demo document used by the tests
 ```

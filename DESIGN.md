@@ -4,42 +4,35 @@ The design brief for the v3 redesign, written down so the code has something
 to be measured against. Where this file and the implementation disagree, the
 implementation is the source of truth until this file is updated.
 
-The reference mock lives at [`docs/design/rpdf-redesign.png`](docs/design/rpdf-redesign.png).
+Current native captures show the [reader](docs/screenshot.png), [commands](docs/design/commands.png) and [theme preview](docs/design/theme-preview.png).
 
 ## 1. Direction
 
-**Solid, layered chrome around the paper.** The document is the focus; the
-application frame is an opaque, dark-first workspace that stays where it is.
-Nothing fades out while reading, and nothing floats over the page except
-menus and dialogs. Surfaces are layered from near-black (canvas) through warm
-charcoal to lifted brown-black (raised buttons and menus), divided by 1 px
-hairlines, with a single orange accent marking the active tab, active sidebar
-tile, active toolbar mode, selected thumbnail and text selection. Windowed focus
+**Solid, layered chrome around the paper.** Graphite and Zinc use neutral
+surfaces and a blue accent for selection and focus. Windowed focus
 mode keeps the title bar and normal frame but removes the toolbar, sidebar,
-status bar and scrollbar; presentation fullscreen removes every band of chrome
+floating status and scrollbar; presentation fullscreen removes every band of chrome
 so only the page remains.
 
-The frame has four structural bands, each with one job:
+The frame has three structural bands, each with one job:
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ [mark] rPDF   [ tab •  × ]  +                              −  □  ×    │ title bar, 40 px
+│ [mark] rPDF   [ tab •  × ]  +                              −  □  ×    │ title bar, 38 px
 ├──────────────────────────────────────────────────────────────────────┤
-│ [list] │ [ search… ] │ [bm]    « ‹ [page] / total › »   − [100% ⌄] + │ toolbar, 52 px
+│ [list] │ [ search… ] │           ‹ [page] / total ›     − [100% ⌄] + │ toolbar, 40 px
 ├────────┬─────────────────────────────────────────────────────────────┤
 │ tiles  │                                                             │
 │ ────── │                       page column                           │
 │ thumbs │                                                             │
 │        │                                                  scrollbar  │
-├────────┴─────────────────────────────────────────────────────────────┤
-│ doc · Page n of m · zoom                                           │ status bar, 36 px
-└──────────────────────────────────────────────────────────────────────┘
+└────────┴─────────────────────────────────────────────────────────────┘
 ```
 
 ## 2. Colour
 
-All colours live in `src/theme.rs` as semantic tokens. The dark palette is
-shown first; the light palette mirrors the same roles.
+All colours live in `src/theme.rs` as semantic tokens. The table below
+documents the original warm palette, now called Ember Dark.
 
 | Token | Dark | Role |
 |---|---|---|
@@ -47,7 +40,7 @@ shown first; the light palette mirrors the same roles.
 | `titlebar` | `#110F0D` | title bar; also the inset fill of the page and zoom fields |
 | `toolbar` | `#17130F` | toolbar |
 | `sidebar` | `#14110E` | sidebar |
-| `statusbar` | `#15120F` | status bar |
+| `statusbar` | `#15120F` | floating status |
 | `surface` | `#221C17` | raised toolbar buttons, search field, inactive badges, tab hover |
 | `surface_raised` | `#2D251E` | active tab chip, dropdown menus |
 | `hover` / `pressed` | `#FFFFFF14` / `#FFFFFF24` | overlay states on any surface |
@@ -63,17 +56,13 @@ shown first; the light palette mirrors the same roles.
 | `selection` | `#FF7A1A59` | text-selection wash over page text |
 | `search_hit` / `search_hit_current` | `#FFC85738` / `#FFC85780` | all search matches / current match |
 | `search_accent` | `#FFC857` | outline around the current search match |
-| `pdf_badge` | `#FF7A1A` | orange PDF badge in the tab chip |
+| `pdf_badge` | `#FF7A1A` | accent-coloured PDF badge in the tab chip |
 | `danger` | `#F26D6D` | error text |
 | `caption_close_hover` | `#E81123` | system close-button hover |
 
-The light palette mirrors the same roles with warm cream surfaces, dark brown
-ink and the same burnt-orange accent family. These two are the **System**
-theme (following the OS appearance); Settings additionally offers named
-community palettes mapped onto the same tokens — Catppuccin Mocha/Latte,
-Nord Dark/Light, Gruvbox Dark/Light, Solarized Dark/Light and Tokyo
-Night/Day — defined in `src/theme.rs` and persisted as `theme` in
-`state.json`.
+Settings stores a mode and two palettes. System follows Windows, defaulting
+to Graphite in dark mode and Zinc in light mode. Existing named themes
+keep their fixed appearance until the user selects System.
 
 The window icon is painted in the palette's accent: the source mark in
 `assets/icon.ico` is repainted with `accent` for the tile and `accent_ink` for
@@ -109,7 +98,7 @@ Persian, Arabic or CJK filenames still render.
 | Page field, total, zoom | `TEXT_PAGE` | 12 | 500 |
 | Tooltips, captions, shortcuts | `TEXT_CAPTION` | 10.5 | 400/500 |
 | Sidebar rows and tiles | `TEXT_SIDEBAR` | 11.5 | 500 |
-| Status bar | `TEXT_STATUS` | 12 | 400/500 |
+| Floating status | `TEXT_STATUS` | 12 | 400/500 |
 
 Numerals that change while scrolling or zooming use tabular figures
 (`tabular_numerals()`).
@@ -120,17 +109,16 @@ Tokens in `src/theme.rs`:
 
 | Token | Value | Use |
 |---|---|---|
-| `TITLEBAR_H` | 40 | title bar height |
-| `TOOLBAR_H` | 52 | toolbar height |
-| `STATUSBAR_H` | 36 | status bar height |
-| `CONTROL_H` / `CONTROL_W` | 34 / 38 | every toolbar button |
-| `ICON_SIZE` | 19 | icons inside toolbar buttons |
+| `TITLEBAR_H` | 38 | title bar height |
+| `TOOLBAR_H` | 40 | toolbar height |
+| `CONTROL_H` / `CONTROL_W` | 30 / 34 | every toolbar button |
+| `ICON_SIZE` | 17 | icons inside toolbar buttons |
 | `ICON_SIZE_SMALL` | 12 | title bar marks and tab close |
-| `RADIUS_CONTROL` | 9 | buttons, fields, pills, tabs |
-| `RADIUS_PANEL` | 10 | dropdown menus |
+| `RADIUS_CONTROL` | 6 | buttons, fields, pills, tabs |
+| `RADIUS_PANEL` | 8 | dropdown menus |
 | `RADIUS_PAGE` | 4 | page cards |
-| `TAB_H` | 28 | document tab chip |
-| `SIDEBAR_TILE_H` | 52 | sidebar mode tile |
+| `TAB_H` | 26 | document tab chip |
+| `SIDEBAR_TILE_H` | 34 | sidebar mode tile |
 | `SIDEBAR_MIN_W` / `SIDEBAR_MAX_W` / `SIDEBAR_DEFAULT_W` | 196 / 340 / 280 | resizable sidebar |
 | `THUMB_W` / `THUMB_BADGE_H` | 132 / 22 | thumbnail and page badge |
 | `SPACE_1…6` | 4, 8, 12, 16, 20, 24 | 4 px spacing grid |
@@ -145,10 +133,10 @@ paint-time asset data is cached by path instead of copied every frame.
 ### 5.1 Title bar
 
 - 12 px left inset, 4 px right inset, `titlebar` fill, 1 px bottom hairline.
-- Orange rounded-square app mark (22 px) with a dark open-book glyph, then the
+- Accent-coloured rounded-square app mark (22 px) with a dark open-book glyph, then the
   **rPDF** wordmark. The same mark is embedded as the Windows application icon
   (`assets/icon.ico`) for Explorer, the taskbar, Alt-Tab and the window class.
-- Document tabs are 28 px chips: file-type badge (orange PDF badge), filename
+- Document tabs are 26 px chips: file-type badge (accent-coloured PDF badge), filename
   (truncated with ellipsis, max 200 px), close `×`. The active chip uses
   `surface_raised` with `ink` text; inactive chips are transparent with `muted`
   text and a subtle hover. The tab strip scrolls horizontally when tabs
@@ -162,37 +150,28 @@ paint-time asset data is cached by path instead of copied every frame.
 
 ### 5.2 Toolbar
 
-52 px band with 14 px left padding and 8 px right padding. Left, centre and
+40 px band with 14 px left padding and 8 px right padding. Left, centre and
 right groups share free space (`flex_1`) so the pager stays centred in the
 window; groups never wrap.
 
-- **Left**: sidebar toggle (`raised_icon_button`, active when the sidebar is
-  open), divider, inline search field, divider, bookmark toggle (plain icon
-  button, active when the current page is bookmarked) and the highlighter split
-  control: a marker toggle (disabled without a selection, active when the
-  selection is highlighted) beside a 34 px colour trigger showing the current
-  swatch and a chevron, opening the colour dropdown.
+- **Left** contains the sidebar toggle and search. The right group contains
+  zoom, the highlighter and its colour selector, Commands on wide screens,
+  and More. Bookmarks are available from More or Ctrl+D.
 - **Highlighter colour dropdown** (`deferred`, priority 20): header
   `Highlighter colour` and six 28 px rows (Yellow, Green, Blue, Pink, Purple,
   Orange) with a 16 px swatch, label and active accent dot/wash. Choosing a
-  row sets the colour for new marks, persists it and closes the menu. Shown at
-  every toolbar width (including compact and minimal) when a document is open;
+  row sets the colour for new marks, persists it and closes the menu. An expanded
+  search can hide this control on narrow screens.
   `Esc` or a click outside dismisses it.
 - **Search field**: dark inset pill with magnifier, placeholder
   `Search in document...`, and while active: clear `×` button, previous/next
   hit steppers, and `n / m` count. Grows from 220 px to 320 px max when a query
   is present.
-- **Centre**: `«` first, `‹` previous, page field, `/ total`, `›` next, `»`
-  last. Pager buttons are raised square-ish buttons; first/last use double
-  chevrons. The page field is an 64×34 inset field with a hairline border
-  (focus border `focus`) that turns into an editable digit field; the first
-  typed digit replaces the current page (`select-all` semantics), `Enter`
-  commits, `Esc` cancels.
-- **Right**: `−`, zoom pill (88×34 inset pill showing `NNN%` and a chevron,
-  opening the zoom menu below it), `+`, divider, copy-page-text (page icon),
-  fit-width, fit-page (both active-tinted while in that mode), focus mode,
-  fullscreen (plain icons), divider, More (`⋮`, plain icon). Focus mode uses
-  a four-corner focus mark and tooltip shortcut `Ctrl Shift F`.
+- **Centre** keeps previous, page number, total and next visible. Type a
+  number in the page field and press Enter, or use Home and End to jump
+  to the first and last pages.
+- **Right** groups zoom controls and More. Fit modes remain available
+  in both menus.
 - **Zoom menu** (`deferred`, priority 20 so it paints above the canvas):
   header `Zoom`, presets 50/75/100/125/150/200/300/400 %, divider, Fit width,
   Fit page, divider, `Enter zoom…` (turns the zoom pill into an editable field
@@ -202,13 +181,17 @@ window; groups never wrap.
   page, Copy page text, Bookmark this page / Remove bookmark, Highlight
   selection / Remove highlight, Focus mode, Fullscreen, Open PDF…, Close tab —
   with shortcut hints.
-- **Responsive rules** (window width):
-  - `< 1440 px` (**compact**): search field collapses to an icon button,
-    bookmark toggle, copy, fit-width, fit-page, focus mode and fullscreen hide.
-    Search still expands when opened. Highlighter split control, zoom controls
-    stay.
-  - `< 880 px` (**minimal**): zoom controls (`−`, pill, `+`) hide as well; the
-    pager, sidebar toggle/search, highlighter split control and More remain.
+- **Responsive layout** collapses search and hides the bookmark on narrower
+  windows. The zoom field remains available without its step buttons
+  until an expanded search needs the space.
+- **Commands** opens from More or `Ctrl+K`. Search by action, tab name,
+  heading or page number. Arrow keys and the mouse wheel move the selection.
+  Enter runs it. Escape cancels without dismissing an open document search.
+
+Use `Ctrl+G` to jump to a page. `Ctrl+Shift+A` opens a live theme picker.
+Arrow keys preview a theme. Enter saves it, and Escape restores the previous
+appearance. System mode stays active when the choice matches the current
+Windows appearance. Choosing the opposite appearance pins it.
 
 ### 5.3 Sidebar
 
@@ -218,23 +201,20 @@ the full strip is grabbable); dragging updates width and reflow live from the
 root pointer handler and persists on release. The page viewport reflows to fit
 (fit-width page stays fitted) and clamps at the min/max width.
 
-- **Header tiles**: icon over label, 52 px tall, equal thirds: Pages (grid),
-  Outline (list), Bookmarks (bookmark). The active tile has an `accent_dim`
-  rounded fill, `accent_text` icon and `ink` label; inactive tiles use `muted`.
-  A fourth **Search** tile (magnifier) appears in the header only while search
-  is open, and selecting it shows the results list. Closing search while on
-  the Search tile returns to Pages.
+- **Sidebar tabs** use 34 px buttons with inline icons and labels. Below
+  266 px or while the fourth Search tab is visible, icons use tooltips.
+  Dragging the divider 24 px past the minimum collapses the sidebar.
 - **Pages tab**: vertical thumbnail rail. Each thumbnail is 132 px wide with a
   2 px frame (rounded 8 px) — `accent` border when current/selected, `hairline`
   otherwise — and a centered page-number pill below it (min-width 28 px,
-  22 px tall, full radius; current badge `accent` with `accent_ink` text, others
+  22 px tall, full radius; current badge `accent_dim` with `accent_text` text, others
   `surface` with muted text). Clicking jumps to the page; the rail follows the
   current page and scrolls with its own eased scrollbar hint; keyboard
   `↑`/`↓` moves the selection and `Enter` jumps.
 - **Outline tab**: document outline rows (28 px) from the PDF; clicking jumps
   to the destination.
 - **Bookmarks tab**: saved page bookmarks (28 px rows) for the active
-  document; clicking jumps, the toolbar bookmark button toggles the current
+  document; clicking jumps, the bookmark command toggles the current
   page. Empty state explains how to add one.
 - **Search tab**: result cards (56 px, rounded, padded; meta line `Page n` +
   two snippet lines with ellipsis), hover/active wash, click selects the hit
@@ -263,32 +243,29 @@ painted in amber (current hit stronger with an accent outline); text selection
 uses `selection`; links underline/get pointer cursor on hover and open an
 external-link confirmation dialog or jump internally (with `Alt+←` back).
 
-### 5.5 Status bar
+### 5.5 Floating status
 
-36 px band with top hairline. Left group: document icon + filename, divider,
-`Page n of m`, divider, magnifier + current zoom %. Right group: a small
-orange status dot + live state text while rendering or searching, plus the
-page theme when not Normal; the group is empty when idle in Normal. Errors
-appear as a dismissible banner above the status bar rather than replacing it.
+A 28 px pill at the bottom right shows page and zoom for 2.5 seconds
+after opening, switching tabs, scrolling or zooming. Search progress gives
+way to the result count while the query remains open. Non-default page
+themes and update notices stay visible. The pill reserves no layout space.
 
 ### 5.6 Overlays and empty state
 
 - Dropdown menus and tooltips paint above chrome via `deferred` with high
   z-priority; menus are dismissed by clicking elsewhere or choosing an item.
 - External links open a modal dialog showing the URL with Open / Cancel.
-- The empty state centres the orange app mark, **rPDF**, the line
-  "A quiet place to read PDFs.", "Drop a PDF here, or open one from disk.",
-  and an orange **Open a PDF** button (34 px tall) with `Ctrl O` hint. The
-  sidebar is hidden and the canvas accepts dropped files.
+- The empty state combines a monochrome book mark with Open a PDF,
+  Commands and Settings. Drop a file anywhere on the canvas to open it.
 - **Focus mode** is a windowed distraction-free view: the title bar (tabs,
-  drag region, window controls) stays, while the toolbar, sidebar, status bar
+  drag region, window controls) stays, while the toolbar, sidebar, floating status
   and scrollbar hide and the page uses the remaining window at full width
-  (height = window minus title bar). `Ctrl+Shift+F`, the toolbar focus button
+  (height = window minus title bar). `Ctrl+Shift+F`, the command palette
   and the More menu toggle it; `Esc` exits. It is distinct from OS fullscreen
   and cannot be combined with it (entering fullscreen leaves focus mode).
-- **Fullscreen** hides the title bar, toolbar, sidebar, status bar and
+- **Fullscreen** hides the title bar, toolbar, sidebar, floating status and
   scrollbar, leaving the page column alone on the `canvas` surface; `F11` or
-  the toolbar button toggles it and `Esc` exits.
+  the More menu toggles it and `Esc` exits.
 
 ## 6. Behaviour notes
 
@@ -338,7 +315,7 @@ appear as a dismissible banner above the status bar rather than replacing it.
 | Title bar (tabs, badges, window controls) | built |
 | Toolbar, inline search, zoom menu, More menu | built |
 | Sidebar tiles, thumbnails, outline, bookmarks, search results | built |
-| Status bar, dialogs, error banner, empty state | built |
+| Floating status, dialogs, error banner, empty state | built |
 | Responsive compact/minimal toolbar | built |
 | Fullscreen presentation mode (`F11` / toolbar / `Esc`) | built |
 | Windowed focus mode (`Ctrl+Shift+F` / toolbar / More / `Esc`) | built |

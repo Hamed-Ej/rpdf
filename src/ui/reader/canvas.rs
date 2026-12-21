@@ -682,6 +682,7 @@ impl ReaderView {
         let mut wanted = HashSet::new();
         let mut requests: Vec<(u8, RenderKind, ReadingMode)> = Vec::new();
 
+        let pool = self.pool.as_mut().expect("open tab has a pool");
         let tab = &mut self.tabs[active];
         let target_scale = layout.scale;
         let target_out = out_scale_micros(target_scale * (f32::from(dpr_now) / 1000.0));
@@ -695,7 +696,7 @@ impl ReaderView {
             tab.tile_dpr = dpr_now;
             tab.tile_scale = target_scale;
             tab.zoom_deadline = None;
-            tab.invalidate_queue();
+            tab.invalidate_queue(pool);
         } else if tab.tile_scale <= 0.0 {
             tab.tile_scale = target_scale;
             tab.zoom_deadline = None;
@@ -714,7 +715,7 @@ impl ReaderView {
                     Some(deadline) if now >= deadline => {
                         tab.tile_scale = target_scale;
                         tab.zoom_deadline = None;
-                        tab.invalidate_queue();
+                        tab.invalidate_queue(pool);
                     }
                     Some(_) => {}
                 }
@@ -839,7 +840,7 @@ impl ReaderView {
         }
 
         requests.sort_by_key(|(priority, _, _)| *priority);
-        tab.apply_wanted(wanted, requests);
+        tab.apply_wanted(pool, wanted, requests);
         self.schedule_key = Some(self.schedule_key(active, layout, dpr_now));
     }
 
@@ -1098,7 +1099,7 @@ impl ReaderView {
             let path = self.tabs[active].path_display.as_str();
             let mut map: HashMap<usize, Vec<(u32, u32, HighlightColor)>> = HashMap::new();
             for highlight in &self.highlights {
-                if highlight.path == path {
+                if visible.contains(&highlight.page.saturating_sub(1)) && highlight.path == path {
                     map.entry(highlight.page.saturating_sub(1))
                         .or_default()
                         .push((highlight.start, highlight.end, highlight.color));
@@ -1119,19 +1120,8 @@ impl ReaderView {
         let draw_y0 = offset - tile_step_css;
         let draw_y1 = offset + height + tile_step_css;
 
-        // Pages fade in on document/tab switch; tile placeholders pulse
-        // gently while their raster is still being produced.
+        // The result pump wakes the window when tiles arrive.
         let page_fade = fade_in(self.tab_fade_since, TAB_FADE_SECS, self.reduce_motion);
-        let skeleton_pulse = if self.reduce_motion {
-            1.0
-        } else {
-            let secs = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f32())
-                .unwrap_or(0.0);
-            0.72 + 0.28 * (secs * 5.0).sin()
-        };
-        let mut any_missing = false;
         let mut pages: Vec<AnyElement> = Vec::with_capacity(visible_len);
         let mut fallback_scales: Option<HashMap<usize, u32>> = None;
         for (page_slot, index) in visible.clone().enumerate() {
@@ -1222,7 +1212,6 @@ impl ReaderView {
             }
             let mut tile_elements: Vec<AnyElement> = Vec::new();
             if !missing.is_empty() {
-                any_missing = true;
                 // Placeholder for any tile still rendering; the previous
                 // scale's raster (when cached) is layered over it so the page
                 // stays whole instead of flashing the card background.
@@ -1237,7 +1226,7 @@ impl ReaderView {
                                 .top(px(top))
                                 .w(px(tile_w + 1.0))
                                 .h(px(tile_h + 1.0))
-                                .opacity(skeleton_pulse)
+                                .opacity(0.86)
                                 .bg(theme.skeleton)
                                 .into_any_element(),
                         );
@@ -1376,11 +1365,6 @@ impl ReaderView {
                     .children(overlay)
                     .into_any_element(),
             );
-        }
-
-        if any_missing {
-            // Keep frames coming so the skeleton pulse animates.
-            window.request_animation_frame();
         }
 
         let indicators = [ScrollAxis::Vertical, ScrollAxis::Horizontal]

@@ -1,16 +1,4 @@
-//! Root frame: composes the four structural bands of the application —
-//!
-//! 1. window title bar (app mark, document tabs, window controls),
-//! 2. main toolbar (sidebar, search, bookmark · page navigation · zoom,
-//!    view actions, more menu),
-//! 3. sidebar + document viewport,
-//! 4. bottom status bar (document, page, zoom, live state),
-//!
-//! plus the overlays layered above them.
-//!
-//! The frame is deliberately structural (opaque surfaces, hairlines between
-//! bands): navigation never floats over or permanently covers the document.
-
+//! Reader frame and overlays.
 use super::*;
 
 impl ReaderView {
@@ -60,7 +48,12 @@ impl Render for ReaderView {
             self.zoom_fresh = false;
         }
         self.track_transitions();
-        let resolved = Theme::resolve(self.theme_kind, cx.window_appearance());
+        let kind = self
+            .palette
+            .as_ref()
+            .and_then(palette::Palette::preview)
+            .unwrap_or_else(|| self.themes.current(cx.window_appearance()));
+        let resolved = Theme::resolve(kind);
         // Keep the taskbar/Alt-Tab icon painted in the palette's accent.
         // The call reports success so a window that is not up yet is retried.
         let icon_key = resolved.icon_key();
@@ -132,11 +125,8 @@ impl Render for ReaderView {
             self.sidebar(theme, window, cx)
         };
         let canvas = self.canvas(theme, window, cx);
-        let statusbar = if self.fullscreen || self.focus_mode {
-            None
-        } else {
-            Some(self.statusbar(theme, window, cx))
-        };
+        self.track_activity(cx);
+        let statusbar = self.statusbar(theme);
         let resize_handle = if self.rail_visible() && !self.tabs.is_empty() {
             Some(self.resize_handle(theme, cx))
         } else {
@@ -164,7 +154,22 @@ impl Render for ReaderView {
             .bg(theme.canvas)
             .text_color(theme.ink)
             .font_family(theme::FONT_FAMILY)
-            .key_context("Rpdf")
+            .key_context(if self.shortcut_editor.is_some() {
+                "ShortcutEditor"
+            } else if self.palette.is_some() {
+                "Commands"
+            } else {
+                "Rpdf"
+            })
+            .when(self.shortcut_editor.is_some(), |root| {
+                root.on_key_down(cx.listener(Self::shortcut_key))
+            })
+            .on_action(cx.listener(Self::open_palette))
+            .on_action(cx.listener(Self::pick_theme))
+            .on_action(cx.listener(Self::jump_to_page))
+            .when(self.palette.is_some(), |root| {
+                root.on_key_down(cx.listener(Self::palette_key))
+            })
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::next_page))
             .on_action(cx.listener(Self::prev_page))
@@ -227,5 +232,6 @@ impl Render for ReaderView {
         root.when(self.error.is_some(), |this| this.child(banner))
             .child(dialog)
             .child(settings)
+            .children(self.command_palette(theme, cx))
     }
 }

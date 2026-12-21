@@ -8,6 +8,8 @@ use super::chrome::{BtnState, caret_bar, icon_button, raised_icon_button, with_t
 use super::icons::Icon;
 use super::*;
 
+pub(super) const ZOOM_PRESETS: [u16; 8] = [50, 75, 100, 125, 150, 200, 300, 400];
+
 type MenuHandler = dyn Fn(&mut ReaderView, &mut Window, &mut Context<ReaderView>);
 
 impl ReaderView {
@@ -29,7 +31,7 @@ impl ReaderView {
         let page = tab.map(|t| t.page).unwrap_or(0);
         let count = tab.map(|t| t.doc.page_count()).unwrap_or(0);
         let rail_open = self.rail_open && has_doc;
-        let bookmarked = has_doc && self.is_bookmarked(page);
+
         let segments = self.highlight_segments();
         let has_selection = !segments.is_empty();
         let highlighted = self.segments_touch_highlight(&segments);
@@ -38,13 +40,6 @@ impl ReaderView {
         } else {
             1.0
         };
-        let fit_width = tab
-            .map(|t| t.zoom_mode == ZoomMode::FitWidth)
-            .unwrap_or(false);
-        let fit_page = tab
-            .map(|t| t.zoom_mode == ZoomMode::FitPage)
-            .unwrap_or(false);
-
         // ------------------------------------------------------------- left
         let mut left = div()
             .flex()
@@ -71,7 +66,7 @@ impl ReaderView {
                 } else {
                     "Show sidebar"
                 },
-                Some("Ctrl B"),
+                Some(self.shortcuts.hint(Shortcut::ToggleRail)),
                 theme,
             ));
         if has_doc {
@@ -90,36 +85,9 @@ impl ReaderView {
                         }),
                     ),
                     "Search in document",
-                    Some("Ctrl F"),
+                    Some(self.shortcuts.hint(Shortcut::SearchOpen)),
                     theme,
                 ));
-            }
-            if !compact {
-                left = left.child(toolbar_divider(theme)).child(with_tooltip(
-                    icon_button(
-                        "toggle-bookmark",
-                        Icon::Bookmark,
-                        if bookmarked {
-                            BtnState::Active
-                        } else {
-                            BtnState::Idle
-                        },
-                        theme,
-                        cx.listener(|this, _, _, cx| this.toggle_bookmark(cx)),
-                    ),
-                    if bookmarked {
-                        "Remove bookmark"
-                    } else {
-                        "Bookmark this page"
-                    },
-                    Some("Ctrl D"),
-                    theme,
-                ));
-            } else if !tight_search {
-                left = left.child(toolbar_divider(theme));
-            }
-            if !tight_search {
-                left = left.child(self.highlight_control(theme, has_selection, highlighted, cx));
             }
         }
 
@@ -139,22 +107,6 @@ impl ReaderView {
                 .flex_none()
                 .child(with_tooltip(
                     raised_icon_button(
-                        "page-first",
-                        Icon::ChevronFirst,
-                        if can_prev {
-                            BtnState::Idle
-                        } else {
-                            BtnState::Disabled
-                        },
-                        theme,
-                        cx.listener(|this, _, window, cx| this.first_page(&FirstPage, window, cx)),
-                    ),
-                    "First page",
-                    Some("Home"),
-                    theme,
-                ))
-                .child(with_tooltip(
-                    raised_icon_button(
                         "page-prev",
                         Icon::ChevronLeft,
                         if can_prev {
@@ -166,7 +118,7 @@ impl ReaderView {
                         cx.listener(|this, _, window, cx| this.prev_page(&PrevPage, window, cx)),
                     ),
                     "Previous page",
-                    Some("Page Up"),
+                    Some("Page Up".into()),
                     theme,
                 ))
                 .child(self.page_field(theme, window, cx))
@@ -192,23 +144,7 @@ impl ReaderView {
                         cx.listener(|this, _, window, cx| this.next_page(&NextPage, window, cx)),
                     ),
                     "Next page",
-                    Some("Page Down"),
-                    theme,
-                ))
-                .child(with_tooltip(
-                    raised_icon_button(
-                        "page-last",
-                        Icon::ChevronLast,
-                        if can_next {
-                            BtnState::Idle
-                        } else {
-                            BtnState::Disabled
-                        },
-                        theme,
-                        cx.listener(|this, _, window, cx| this.last_page(&LastPage, window, cx)),
-                    ),
-                    "Last page",
-                    Some("End"),
+                    Some("Page Down".into()),
                     theme,
                 ))
                 .into_any_element()
@@ -237,7 +173,7 @@ impl ReaderView {
                             cx.listener(|this, _, window, cx| this.zoom_out(&ZoomOut, window, cx)),
                         ),
                         "Zoom out",
-                        Some("Ctrl -"),
+                        Some("Ctrl -".into()),
                         theme,
                     ))
                     .child(self.zoom_control(theme, zoom, cx))
@@ -250,92 +186,23 @@ impl ReaderView {
                             cx.listener(|this, _, window, cx| this.zoom_in(&ZoomIn, window, cx)),
                         ),
                         "Zoom in",
-                        Some("Ctrl +"),
+                        Some("Ctrl +".into()),
                         theme,
                     ));
+            } else if !tight_search {
+                right = right.child(self.zoom_control(theme, zoom, cx));
             }
-            if !compact {
+            if !tight_search && (!searching || window_w >= 1180.0) {
                 right = right
                     .child(toolbar_divider(theme))
-                    .child(with_tooltip(
-                        raised_icon_button(
-                            "copy-page-text",
-                            Icon::Page,
-                            BtnState::Idle,
-                            theme,
-                            cx.listener(|this, _, _, cx| this.copy_page_text(cx)),
-                        ),
-                        "Copy page text",
-                        None,
-                        theme,
-                    ))
-                    .child(with_tooltip(
-                        raised_icon_button(
-                            "fit-width",
-                            Icon::FitWidth,
-                            if fit_width {
-                                BtnState::Active
-                            } else {
-                                BtnState::Idle
-                            },
-                            theme,
-                            cx.listener(|this, _, window, cx| {
-                                this.fit_width_action(&FitWidthAction, window, cx)
-                            }),
-                        ),
-                        "Fit width",
-                        Some("Ctrl 0"),
-                        theme,
-                    ))
-                    .child(with_tooltip(
-                        raised_icon_button(
-                            "fit-page",
-                            Icon::FitPage,
-                            if fit_page {
-                                BtnState::Active
-                            } else {
-                                BtnState::Idle
-                            },
-                            theme,
-                            cx.listener(|this, _, window, cx| {
-                                this.fit_page_action(&FitPageAction, window, cx)
-                            }),
-                        ),
-                        "Fit page",
-                        None,
-                        theme,
-                    ))
-                    .child(with_tooltip(
-                        icon_button(
-                            "toggle-focus",
-                            Icon::Focus,
-                            BtnState::Idle,
-                            theme,
-                            cx.listener(|this, _, window, cx| {
-                                this.toggle_focus_mode(&ToggleFocusMode, window, cx)
-                            }),
-                        ),
-                        "Focus mode",
-                        Some("Ctrl Shift F"),
-                        theme,
-                    ))
-                    .child(with_tooltip(
-                        icon_button(
-                            "toggle-fullscreen",
-                            Icon::Fullscreen,
-                            BtnState::Idle,
-                            theme,
-                            cx.listener(|this, _, window, cx| {
-                                this.toggle_fullscreen(&ToggleFullscreen, window, cx)
-                            }),
-                        ),
-                        "Fullscreen",
-                        Some("F11"),
-                        theme,
-                    ));
+                    .child(self.highlight_control(theme, has_selection, highlighted, cx));
             }
             if !compact {
-                right = right.child(toolbar_divider(theme));
+                right = right.child(super::chrome::commands_button(
+                    theme,
+                    self.shortcuts.hint(Shortcut::OpenPalette),
+                    cx.listener(|this, _, window, cx| this.open_palette(&OpenPalette, window, cx)),
+                ));
             }
             right = right.child(self.more_button(theme, cx));
         }
@@ -394,7 +261,7 @@ impl ReaderView {
             } else {
                 "Highlight selection"
             },
-            Some("Ctrl Shift H"),
+            Some(self.shortcuts.hint(Shortcut::ToggleHighlight)),
             theme,
         );
         let trigger = div()
@@ -460,7 +327,7 @@ impl ReaderView {
             MENU_FADE_SECS,
             self.reduce_motion,
         );
-        let mut menu = div()
+        let mut menu = super::chrome::popover(theme)
             .absolute()
             .top(px(theme::CONTROL_H + theme::SPACE_2))
             .left_0()
@@ -471,12 +338,6 @@ impl ReaderView {
             .flex_col()
             .gap(px(2.0))
             .p(px(theme::SPACE_1))
-            .rounded(px(theme::RADIUS_PANEL))
-            .bg(theme.surface_raised)
-            .border_1()
-            .border_color(theme.hairline)
-            .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .px(px(theme::SPACE_2))
@@ -712,7 +573,7 @@ impl ReaderView {
         };
 
         let fade = fade_in(self.zoom_menu_since, MENU_FADE_SECS, self.reduce_motion);
-        let mut menu = div()
+        let mut menu = super::chrome::popover(theme)
             .absolute()
             .top(px(theme::CONTROL_H + theme::SPACE_2))
             .right_0()
@@ -723,12 +584,6 @@ impl ReaderView {
             .flex_col()
             .gap(px(2.0))
             .p(px(theme::SPACE_1))
-            .rounded(px(theme::RADIUS_PANEL))
-            .bg(theme.surface_raised)
-            .border_1()
-            .border_color(theme.hairline)
-            .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .px(px(theme::SPACE_2))
@@ -738,7 +593,7 @@ impl ReaderView {
                     .text_color(theme.muted)
                     .child("Zoom"),
             );
-        for percent in [50, 75, 100, 125, 150, 200, 300, 400] {
+        for percent in ZOOM_PRESETS {
             let scale = percent as f32 / 100.0;
             let active = fixed && (zoom - scale).abs() < 0.005;
             menu = menu.child(item(
@@ -840,7 +695,7 @@ impl ReaderView {
 
         let item = |id: &'static str,
                     label: &'static str,
-                    shortcut: Option<&'static str>,
+                    shortcut: Option<String>,
                     active: bool,
                     theme: Theme,
                     handler: Rc<MenuHandler>| {
@@ -849,7 +704,7 @@ impl ReaderView {
                 .flex()
                 .items_center()
                 .gap(px(theme::SPACE_2))
-                .h(px(28.0))
+                .h(px(24.0))
                 .px(px(theme::SPACE_2))
                 .flex_none()
                 .rounded(px(6.0))
@@ -876,33 +731,31 @@ impl ReaderView {
                 )
                 .child(div().flex_1().child(label))
                 .when_some(shortcut, |this, sc| {
-                    this.child(
-                        div()
-                            .text_size(px(theme::TEXT_CAPTION))
-                            .text_color(theme.muted)
-                            .child(sc),
-                    )
+                    this.child(super::chrome::kbd(sc, theme.muted))
                 })
         };
 
         let fade = fade_in(self.overflow_since, MENU_FADE_SECS, self.reduce_motion);
-        let mut menu = div()
+        let mut menu = super::chrome::popover(theme)
             .absolute()
             .top(px(theme::CONTROL_H + theme::SPACE_2))
             .right_0()
             .mt(px(-6.0 * (1.0 - fade)))
             .opacity(fade)
-            .w(px(220.0))
+            .w(px(242.0))
+            .child(item(
+                "more-commands",
+                "Commands…",
+                Some(self.shortcuts.hint(Shortcut::OpenPalette)),
+                false,
+                theme,
+                Rc::new(|this, window, cx| this.open_palette(&OpenPalette, window, cx)),
+            ))
+            .child(menu_divider(theme))
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(px(0.0))
             .p(px(theme::SPACE_1))
-            .rounded(px(theme::RADIUS_PANEL))
-            .bg(theme.surface_raised)
-            .border_1()
-            .border_color(theme.hairline)
-            .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .px(px(theme::SPACE_2))
@@ -934,7 +787,7 @@ impl ReaderView {
             .child(item(
                 "more-fit-width",
                 "Fit width",
-                Some("Ctrl 0"),
+                Some("Ctrl 0".into()),
                 false,
                 theme,
                 Rc::new(|this, window, cx| this.fit_width_action(&FitWidthAction, window, cx)),
@@ -962,7 +815,7 @@ impl ReaderView {
                 } else {
                     "Bookmark this page"
                 },
-                Some("Ctrl D"),
+                Some(self.shortcuts.hint(Shortcut::ToggleBookmark)),
                 false,
                 theme,
                 Rc::new(|this, _, cx| this.toggle_bookmark(cx)),
@@ -974,7 +827,7 @@ impl ReaderView {
                 } else {
                     "Highlight selection"
                 },
-                Some("Ctrl Shift H"),
+                Some(self.shortcuts.hint(Shortcut::ToggleHighlight)),
                 false,
                 theme,
                 Rc::new(|this, _, cx| this.toggle_highlight(cx)),
@@ -983,7 +836,7 @@ impl ReaderView {
             .child(item(
                 "more-focus",
                 "Focus mode",
-                Some("Ctrl Shift F"),
+                Some(self.shortcuts.hint(Shortcut::ToggleFocusMode)),
                 false,
                 theme,
                 Rc::new(|this, window, cx| this.toggle_focus_mode(&ToggleFocusMode, window, cx)),
@@ -991,7 +844,7 @@ impl ReaderView {
             .child(item(
                 "more-fullscreen",
                 "Fullscreen",
-                Some("F11"),
+                Some(self.shortcuts.hint(Shortcut::ToggleFullscreen)),
                 false,
                 theme,
                 Rc::new(|this, window, cx| this.toggle_fullscreen(&ToggleFullscreen, window, cx)),
@@ -999,7 +852,7 @@ impl ReaderView {
             .child(item(
                 "more-open",
                 "Open PDF…",
-                Some("Ctrl O"),
+                Some(self.shortcuts.hint(Shortcut::OpenDocument)),
                 false,
                 theme,
                 Rc::new(|this, window, cx| this.pick_file(window, cx)),
@@ -1007,7 +860,7 @@ impl ReaderView {
             .child(item(
                 "more-close-tab",
                 "Close tab",
-                Some("Ctrl W"),
+                Some(self.shortcuts.hint(Shortcut::CloseTab)),
                 false,
                 theme,
                 Rc::new(|this, _, cx| this.close_tab(this.active, cx)),
@@ -1027,7 +880,7 @@ impl ReaderView {
         menu.into_any_element()
     }
 
-    fn copy_page_text(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn copy_page_text(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
@@ -1060,7 +913,7 @@ fn menu_divider(theme: Theme) -> AnyElement {
     div()
         .h(px(1.0))
         .mx(px(theme::SPACE_2))
-        .my(px(theme::SPACE_1))
+        .my(px(2.0))
         .flex_none()
         .bg(theme.hairline)
         .into_any_element()

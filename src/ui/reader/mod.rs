@@ -2,15 +2,15 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::*;
 
 use crate::document::{
     Document, HighlightMask, LinkTarget, ReadingMode, RenderKind, RenderRequest, RenderResult,
-    TILE_SIZE, ThumbKey, TileBase, TileKey, TilePool, build_highlight_mask, default_worker_count,
-    dpr_milli, out_scale_from_micros, out_scale_micros,
+    TILE_SIZE, ThumbKey, TileKey, TilePool, build_highlight_mask, default_worker_count, dpr_milli,
+    out_scale_from_micros, out_scale_micros,
 };
 use crate::state::{self, Bookmark, Highlight, HighlightColor, SavedState, SidebarMode};
 use crate::text::{PageText, SearchOptions};
@@ -25,12 +25,15 @@ mod canvas;
 mod chrome;
 mod dialogs;
 mod icons;
+mod palette;
 pub(crate) use icons::RpdfAssets;
 mod input;
 mod render;
 mod search;
+mod shortcuts;
 mod sidebar;
 mod statusbar;
+use shortcuts::Shortcut;
 mod titlebar;
 mod toolbar;
 #[cfg(feature = "visual-tests")]
@@ -39,6 +42,9 @@ mod visual_test;
 actions!(
     rpdf,
     [
+        OpenPalette,
+        PickTheme,
+        JumpToPage,
         OpenDocument,
         NextPage,
         PrevPage,
@@ -160,9 +166,9 @@ const RESIZE_HANDLE_W: f32 = 8.0;
 const TOOLBAR_COMPACT_W: f32 = 1440.0;
 /// Below this window width the zoom percentage field and fit buttons hide.
 const TOOLBAR_MINIMAL_W: f32 = 880.0;
-/// Base pixel caches are bounded independently of the GPU image cache.
-const BASE_CACHE_BYTES: usize = 64 * 1024 * 1024;
-const IMAGE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// Only the most recently hidden tab retains a small image cache.
+const WARM_TAB_BYTES: usize = 16 * 1024 * 1024;
+const IMAGE_CACHE_BYTES: usize = 96 * 1024 * 1024;
 /// Cropped highlighter masks are small; bound them independently of tiles.
 const HIGHLIGHT_MASK_BYTES: usize = 24 * 1024 * 1024;
 /// Pages of extracted text kept around the current page after a search ends.
@@ -390,9 +396,7 @@ struct RailAnim {
 
 type LayoutCache = RefCell<Option<(f32, f32, f32, Arc<PageLayout>)>>;
 
-/// One open document. Every tab keeps its own page theme, zoom, position,
-/// worker pool and caches, so switching documents never re-renders what is
-/// already cached.
+/// Per-document state and caches. Only the active tab queues rendering work.
 struct Tab {
     /// Stable handle for background results, which outlive tab indices.
     id: u64,
@@ -408,13 +412,10 @@ struct Tab {
     /// Last computed page layout, keyed by `(scale, viewport_w, viewport_h)`.
     layout_cache: LayoutCache,
     mode: ReadingMode,
-    pool: TilePool,
     generation: u64,
     wanted: HashSet<(RenderKind, ReadingMode)>,
     in_flight: HashSet<(RenderKind, ReadingMode)>,
     failed: HashSet<(RenderKind, ReadingMode)>,
-    bases: HashMap<RenderKind, CacheEntry<Arc<TileBase>>>,
-    base_bytes: usize,
     images: HashMap<(RenderKind, ReadingMode), CacheEntry<Arc<RenderImage>>>,
     image_bytes: usize,
     highlight_masks: HashMap<HighlightMaskKey, CacheEntry<HighlightMask>>,
@@ -485,13 +486,10 @@ impl Tab {
             rail,
             layout_cache: RefCell::new(None),
             mode: ReadingMode::Normal,
-            pool: TilePool::new(default_worker_count()),
             generation: 0,
             wanted: HashSet::new(),
             in_flight: HashSet::new(),
             failed: HashSet::new(),
-            bases: HashMap::new(),
-            base_bytes: 0,
             images: HashMap::new(),
             image_bytes: 0,
             highlight_masks: HashMap::new(),
@@ -596,8 +594,8 @@ impl Tab {
     }
 
     /// Drop queued jobs and in-flight bookkeeping for a fresh tile view.
-    fn invalidate_queue(&mut self) {
-        let (generation, dropped) = self.pool.new_generation();
+    fn invalidate_queue(&mut self, pool: &mut TilePool) {
+        let (generation, dropped) = pool.new_generation();
         self.generation = generation;
         self.failed.clear();
         for identity in dropped {
@@ -606,42 +604,21 @@ impl Tab {
         self.wanted.clear();
     }
 
-    fn touch_base(&mut self, kind: RenderKind) -> Option<Arc<TileBase>> {
-        self.clock = self.clock.wrapping_add(1);
-        let clock = self.clock;
-        let entry = self.bases.get_mut(&kind)?;
-        entry.used = clock;
-        Some(entry.value.clone())
-    }
-
-    fn insert_base(&mut self, kind: RenderKind, base: Arc<TileBase>) {
-        if let Some(old) = self.bases.remove(&kind) {
-            self.base_bytes = self.base_bytes.saturating_sub(old.bytes);
-        }
-        let bytes = base.byte_len();
-        self.clock = self.clock.wrapping_add(1);
-        self.bases.insert(
-            kind,
-            CacheEntry {
-                value: base,
-                bytes,
-                used: self.clock,
-            },
-        );
-        self.base_bytes += bytes;
-        while self.base_bytes > BASE_CACHE_BYTES && self.bases.len() > 1 {
-            let Some(oldest) = self
-                .bases
-                .iter()
-                .min_by_key(|(_, entry)| entry.used)
-                .map(|(key, _)| *key)
-            else {
-                break;
-            };
-            if let Some(entry) = self.bases.remove(&oldest) {
-                self.base_bytes = self.base_bytes.saturating_sub(entry.bytes);
+    fn park(&mut self, budget: usize) {
+        self.trim_texts(4);
+        self.clear_highlight_masks();
+        let mut retained = 0;
+        self.images.retain(|key, entry| {
+            if self.wanted.contains(key) && retained + entry.bytes <= budget {
+                retained += entry.bytes;
+                true
+            } else {
+                self.pending_drop.push(entry.value.clone());
+                false
             }
-        }
+        });
+        self.image_bytes = retained;
+        self.wanted.clear();
     }
 
     fn touch_image(&mut self, kind: RenderKind, mode: ReadingMode) -> Option<Arc<RenderImage>> {
@@ -656,44 +633,8 @@ impl Tab {
         self.images.contains_key(&(kind, mode))
     }
 
-    fn image_byte_len(&self, kind: RenderKind) -> usize {
-        match kind {
-            RenderKind::Tile(key) => {
-                let (pw, ph) = self
-                    .doc
-                    .page_size(key.page as usize)
-                    .unwrap_or((612.0, 792.0));
-                let out_scale = key.out_scale();
-                let full_w = (pw * out_scale).ceil().max(1.0) as u32;
-                let full_h = (ph * out_scale).ceil().max(1.0) as u32;
-                let x0 = u32::from(key.tile.0) * TILE_SIZE;
-                let y0 = u32::from(key.tile.1) * TILE_SIZE;
-                let width = full_w.saturating_sub(x0).min(TILE_SIZE);
-                let height = full_h.saturating_sub(y0).min(TILE_SIZE);
-                (width as usize) * (height as usize) * 4
-            }
-            RenderKind::Thumb(key) => {
-                let (pw, ph) = self
-                    .doc
-                    .page_size(key.page as usize)
-                    .unwrap_or((612.0, 792.0));
-                let height = if pw > 0.0 {
-                    (ph * f32::from(key.width_px) / pw).ceil().max(1.0) as usize
-                } else {
-                    1
-                };
-                usize::from(key.width_px) * height * 4
-            }
-        }
-    }
-
-    fn insert_image(
-        &mut self,
-        kind: RenderKind,
-        mode: ReadingMode,
-        image: Arc<RenderImage>,
-        bytes: usize,
-    ) {
+    fn insert_image(&mut self, kind: RenderKind, mode: ReadingMode, image: Arc<RenderImage>) {
+        let bytes = image.as_bytes(0).expect("tile has one frame").len();
         let key = (kind, mode);
         if let Some(old) = self.images.remove(&key) {
             self.image_bytes = self.image_bytes.saturating_sub(old.bytes);
@@ -713,7 +654,7 @@ impl Tab {
             let Some(oldest) = self
                 .images
                 .iter()
-                .min_by_key(|(_, entry)| entry.used)
+                .min_by_key(|(key, entry)| (self.wanted.contains(*key), entry.used))
                 .map(|(key, _)| *key)
             else {
                 break;
@@ -792,15 +733,15 @@ impl Tab {
     }
 
     /// Install the wanted set and queue whatever is missing, highest priority
-    /// first. Cached bases are handed to workers so mode swaps never rasterize
-    /// a page twice.
+    /// first. Workers can tone a cached normal image without rasterizing again.
     fn apply_wanted(
         &mut self,
+        pool: &mut TilePool,
         wanted: HashSet<(RenderKind, ReadingMode)>,
         requests: Vec<(u8, RenderKind, ReadingMode)>,
     ) {
         if self.wanted != wanted {
-            let dropped = self.pool.set_wanted(&wanted);
+            let dropped = pool.set_wanted(&wanted);
             self.wanted = wanted;
             for identity in dropped {
                 self.in_flight.remove(&identity);
@@ -812,14 +753,15 @@ impl Tab {
             if self.in_flight.contains(&identity) {
                 continue;
             }
-            let base = self.touch_base(kind);
+            let base = self.touch_image(kind, ReadingMode::Normal);
             let request = RenderRequest {
+                tab_id: self.id,
                 kind,
                 doc: self.doc.clone(),
                 base,
                 mode,
             };
-            if self.pool.enqueue(priority, request, generation) {
+            if pool.enqueue(priority, request, generation) {
                 self.in_flight.insert(identity);
             }
         }
@@ -962,6 +904,8 @@ pub struct ReaderView {
     update_status: UpdateStatus,
     focus_handle: FocusHandle,
     tabs: Vec<Tab>,
+    pool: Option<TilePool>,
+    warm_tab: Option<u64>,
     active: usize,
     next_id: u64,
     scrollbar: Scrollbar,
@@ -1018,9 +962,12 @@ pub struct ReaderView {
     highlight_rev: u64,
     last_saved: Option<SavedState>,
     /// User-selected application theme (Settings dialog).
-    theme_kind: ThemeKind,
+    themes: theme::ThemePreferences,
     /// Settings dialog visibility.
     settings_open: bool,
+    shortcuts: shortcuts::Bindings,
+    shortcut_editor: Option<shortcuts::Editor>,
+    palette: Option<palette::Palette>,
     /// Running app-theme cross-fade, if any.
     theme_anim: Option<ThemeAnim>,
     /// Entrance timestamps for pop-in surfaces, stamped on their
@@ -1035,6 +982,7 @@ pub struct ReaderView {
     settings_since: Option<Instant>,
     prev_link_open: bool,
     link_since: Option<Instant>,
+    status: statusbar::Activity,
     prev_tab_id: Option<u64>,
     tab_fade_since: Option<Instant>,
     /// Running sidebar open/close slide, if any.
@@ -1061,70 +1009,20 @@ pub struct ReaderView {
     window_maximized: bool,
     /// Palette the installed window icon was painted for.
     icon_key: Option<(u32, u32)>,
-    /// Repaints when Windows switches light/dark while `ThemeKind::System` is active.
+    /// Repaints when Windows switches light/dark while `Appearance::System` is active.
     appearance_subscription: Option<Subscription>,
 }
 
 impl ReaderView {
     pub fn new(cx: &mut Context<Self>, initial_paths: Vec<PathBuf>) -> Self {
-        cx.bind_keys([
-            KeyBinding::new("ctrl-o", OpenDocument, Some("Rpdf")),
-            KeyBinding::new("ctrl-t", OpenDocument, Some("Rpdf")),
-            KeyBinding::new("ctrl-w", CloseTab, Some("Rpdf")),
-            KeyBinding::new("ctrl-tab", NextTab, Some("Rpdf")),
-            KeyBinding::new("ctrl-shift-tab", PrevTab, Some("Rpdf")),
-            KeyBinding::new("right", NextPage, Some("Rpdf")),
-            KeyBinding::new("down", NextPage, Some("Rpdf")),
-            KeyBinding::new("left", PrevPage, Some("Rpdf")),
-            KeyBinding::new("up", PrevPage, Some("Rpdf")),
-            KeyBinding::new("pagedown", NextPage, Some("Rpdf")),
-            KeyBinding::new("pageup", PrevPage, Some("Rpdf")),
-            KeyBinding::new("home", FirstPage, Some("Rpdf")),
-            KeyBinding::new("end", LastPage, Some("Rpdf")),
-            KeyBinding::new("ctrl-=", ZoomIn, Some("Rpdf")),
-            KeyBinding::new("ctrl-+", ZoomIn, Some("Rpdf")),
-            KeyBinding::new("ctrl-shift-=", ZoomIn, Some("Rpdf")),
-            KeyBinding::new("ctrl--", ZoomOut, Some("Rpdf")),
-            KeyBinding::new("ctrl-0", ResetZoom, Some("Rpdf")),
-            KeyBinding::new("ctrl-b", ToggleRail, Some("Rpdf")),
-            KeyBinding::new("ctrl-shift-d", ToggleNight, Some("Rpdf")),
-            KeyBinding::new("ctrl-shift-f", ToggleFocusMode, Some("Rpdf")),
-            KeyBinding::new("ctrl-d", ToggleBookmark, Some("Rpdf")),
-            KeyBinding::new("ctrl-shift-h", ToggleHighlight, Some("Rpdf")),
-            KeyBinding::new("alt-left", GoBack, Some("Rpdf")),
-            KeyBinding::new("f11", ToggleFullscreen, Some("Rpdf")),
-            KeyBinding::new("ctrl-f", SearchOpen, Some("Rpdf")),
-            KeyBinding::new("ctrl-c", CopySelection, Some("Rpdf")),
-            KeyBinding::new("ctrl-a", SelectAll, Some("Rpdf")),
-            KeyBinding::new("escape", Dismiss, Some("Rpdf")),
-            KeyBinding::new("up", RailUp, Some("Rail")),
-            KeyBinding::new("down", RailDown, Some("Rail")),
-            KeyBinding::new("enter", RailActivate, Some("Rail")),
-            KeyBinding::new("escape", RailDismiss, Some("Rail")),
-            KeyBinding::new("escape", SearchDismiss, Some("Search")),
-            KeyBinding::new("enter", SearchNext, Some("Search")),
-            KeyBinding::new("shift-enter", SearchPrev, Some("Search")),
-            KeyBinding::new("up", SearchPrev, Some("Search")),
-            KeyBinding::new("down", SearchNext, Some("Search")),
-            KeyBinding::new("left", SearchLeft, Some("Search")),
-            KeyBinding::new("right", SearchRight, Some("Search")),
-            KeyBinding::new("home", SearchHome, Some("Search")),
-            KeyBinding::new("end", SearchEnd, Some("Search")),
-            KeyBinding::new("backspace", SearchBackspace, Some("Search")),
-            KeyBinding::new("delete", SearchDelete, Some("Search")),
-            KeyBinding::new("ctrl-a", SearchSelectAll, Some("Search")),
-            KeyBinding::new("ctrl-c", SearchCopy, Some("Search")),
-            KeyBinding::new("ctrl-v", SearchPaste, Some("Search")),
-            KeyBinding::new("backspace", PillBackspace, Some("Pill")),
-            KeyBinding::new("enter", PillCommit, Some("Pill")),
-            KeyBinding::new("escape", PillCancel, Some("Pill")),
-        ]);
-
         let saved = state::load();
+        let shortcuts = shortcuts::Bindings::load(&saved.shortcuts, cx);
         let mut this = Self {
             update_status: UpdateStatus::Idle,
             focus_handle: cx.focus_handle(),
             tabs: Vec::new(),
+            pool: None,
+            warm_tab: None,
             active: 0,
             next_id: 0,
             scrollbar: Scrollbar::default(),
@@ -1160,8 +1058,11 @@ impl ReaderView {
             highlight_color: saved.highlight_color,
             highlight_rev: 0,
             last_saved: None,
-            theme_kind: saved.theme,
+            themes: saved.theme,
             settings_open: false,
+            shortcuts,
+            shortcut_editor: None,
+            palette: None,
             theme_anim: None,
             prev_zoom_menu: false,
             zoom_menu_since: None,
@@ -1173,6 +1074,7 @@ impl ReaderView {
             settings_since: None,
             prev_link_open: false,
             link_since: None,
+            status: Default::default(),
             prev_tab_id: None,
             tab_fade_since: None,
             rail_anim: None,
@@ -1337,11 +1239,13 @@ impl ReaderView {
         )
     }
 
-    fn spawn_pump(&mut self, tab_id: u64, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else {
+    fn ensure_pool(&mut self, cx: &mut Context<Self>) {
+        if self.pool.is_some() {
             return;
-        };
-        let rx = tab.pool.results();
+        }
+        let pool = TilePool::new(default_worker_count());
+        let rx = pool.results();
+        self.pool = Some(pool);
         cx.spawn(async move |this, cx| {
             while let Ok(first) = rx.recv().await {
                 // Results often arrive in bursts (one frame of tiles finishing
@@ -1351,10 +1255,10 @@ impl ReaderView {
                 while let Ok(result) = rx.try_recv() {
                     batch.push(result);
                 }
-                let alive = this
-                    .update(cx, |this, cx| this.handle_render_results(tab_id, batch, cx))
-                    .unwrap_or(false);
-                if !alive {
+                if this
+                    .update(cx, |this, cx| this.handle_render_results(batch, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -1362,52 +1266,39 @@ impl ReaderView {
         .detach();
     }
 
-    fn handle_render_results(
-        &mut self,
-        tab_id: u64,
-        results: Vec<RenderResult>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(position) = self.tabs.iter().position(|tab| tab.id == tab_id) else {
-            // The tab is gone; drop the textures on its next frame if any.
-            for result in results {
-                if let Some(image) = result.image {
-                    self.gpu_drops.push(image);
-                }
-            }
-            return false;
-        };
-        let active = self.active == position;
-        let tab = &mut self.tabs[position];
+    fn handle_render_results(&mut self, results: Vec<RenderResult>, cx: &mut Context<Self>) {
+        let mut updated = false;
         for result in results {
-            tab.in_flight.remove(&(result.kind, result.mode));
-            match result.error {
-                Some(error) => {
-                    tab.failed.insert((result.kind, result.mode));
-                    if active {
-                        self.error = Some(error.into());
-                    }
+            let Some(tab) = self.tabs.get_mut(self.active) else {
+                continue;
+            };
+            let identity = (result.kind, result.mode);
+            // Already running jobs can finish after a switch or close. Their
+            // images have never been uploaded and can be released immediately.
+            if tab.id != result.tab_id {
+                if let Some(old) = self.tabs.iter_mut().find(|t| t.id == result.tab_id) {
+                    old.in_flight.remove(&identity);
                 }
-                None => {
-                    let mut base_bytes = 0usize;
-                    if let Some(base) = result.base {
-                        base_bytes = base.byte_len();
-                        tab.insert_base(result.kind, base);
-                    }
-                    if let Some(image) = result.image {
-                        let bytes = tab.image_byte_len(result.kind).max(base_bytes);
-                        tab.insert_image(result.kind, result.mode, image, bytes);
-                    }
-                    if active && self.error.is_some() {
-                        self.error = None;
-                    }
-                }
+                continue;
             }
+            tab.in_flight.remove(&identity);
+            updated = true;
+            if let Some(error) = result.error {
+                tab.failed.insert(identity);
+                self.error = Some(error.into());
+                continue;
+            }
+            if let Some(base) = result.base {
+                tab.insert_image(result.kind, ReadingMode::Normal, base);
+            }
+            if let Some(image) = result.image {
+                tab.insert_image(result.kind, result.mode, image);
+            }
+            self.error = None;
         }
-        if active {
+        if updated {
             cx.notify();
         }
-        true
     }
 
     fn snapshot_state(&self) -> SavedState {
@@ -1417,7 +1308,8 @@ impl ReaderView {
             bookmarks: self.bookmarks.clone(),
             highlights: self.highlights.clone(),
             highlight_color: self.highlight_color,
-            theme: self.theme_kind,
+            theme: self.themes,
+            shortcuts: self.shortcuts.overrides.clone(),
             ..SavedState::default()
         };
         let Some(tab) = self.tabs.get(self.active) else {
@@ -1441,12 +1333,7 @@ impl ReaderView {
             rail: self.rail_open,
             fit: tab.zoom_mode.fit(),
             mode: (mode != ReadingMode::Normal).then_some(mode),
-            sidebar_width: chrome.sidebar_width,
-            sidebar_mode: chrome.sidebar_mode,
-            bookmarks: chrome.bookmarks,
-            highlights: chrome.highlights,
-            highlight_color: chrome.highlight_color,
-            theme: self.theme_kind,
+            ..chrome
         }
     }
 
@@ -1655,7 +1542,7 @@ impl ReaderView {
         tab.page = page;
         tab.pending_restore = Some(page);
         self.tabs.push(tab);
-        self.spawn_pump(id, cx);
+        self.ensure_pool(cx);
         self.active = 0;
         self.rail_selection = (count > 0 && self.sidebar_tab == SidebarTab::Pages).then_some(page);
         self.error = None;
@@ -1691,9 +1578,9 @@ impl ReaderView {
                 let id = self.next_id;
                 self.next_id += 1;
                 self.tabs.push(Tab::new(id, doc));
-                self.spawn_pump(id, cx);
+                self.ensure_pool(cx);
                 self.error = None;
-                self.activate_tab(self.tabs.len() - 1, cx);
+                self.activate_tab(self.tabs.len() - 1, Some(self.active), cx);
                 return;
             }
             Err(err) => self.error = Some(format!("{err:#}").into()),
@@ -1703,22 +1590,39 @@ impl ReaderView {
 
     fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         if index != self.active && index < self.tabs.len() {
-            self.activate_tab(index, cx);
+            self.activate_tab(index, Some(self.active), cx);
         }
     }
 
-    fn activate_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index != self.active
-            && let Some(previous) = self.tabs.get_mut(self.active)
+    fn activate_tab(&mut self, index: usize, previous: Option<usize>, cx: &mut Context<Self>) {
+        let (generation, dropped) = self
+            .pool
+            .as_mut()
+            .expect("open tab has a pool")
+            .new_generation();
+        self.schedule_key = None;
+        let next_id = self.tabs[index].id;
+        if let Some(id) = self.warm_tab.take()
+            && id != next_id
+            && let Some(old) = self.tabs.iter_mut().find(|t| t.id == id)
         {
-            let dropped = previous.pool.set_wanted(&HashSet::new());
+            old.park(0);
+        }
+        if let Some(previous) = previous
+            .filter(|i| *i != index)
+            .and_then(|i| self.tabs.get_mut(i))
+        {
             for identity in dropped {
                 previous.in_flight.remove(&identity);
             }
+            previous.park(WARM_TAB_BYTES);
+            self.warm_tab = Some(previous.id);
         }
         self.active = index;
         self.tab_scroll.scroll_to_item(index);
         let tab = &mut self.tabs[index];
+        tab.generation = generation;
+        tab.wanted.clear();
         tab.offset = tab.target;
         tab.offset_x = tab.target_x;
         let page = tab.page;
@@ -1771,9 +1675,12 @@ impl ReaderView {
             return;
         }
         if !self.tabs.is_empty() {
-            self.activate_tab(index.min(self.tabs.len() - 1), cx);
+            self.activate_tab(index.min(self.tabs.len() - 1), None, cx);
             return;
         }
+        self.pool = None;
+        self.warm_tab = None;
+        self.schedule_key = None;
         self.active = 0;
         self.rail_open = false;
         self.rail_anim = None;
@@ -1810,7 +1717,8 @@ impl ReaderView {
         }
         tab.mode = mode;
         tab.clear_highlight_masks();
-        tab.invalidate_queue();
+        tab.invalidate_queue(self.pool.as_mut().expect("open tab has a pool"));
+        self.schedule_key = None;
         self.persist_state();
         cx.notify();
     }

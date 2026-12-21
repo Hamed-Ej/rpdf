@@ -85,56 +85,64 @@ pub struct TileBase {
 }
 
 impl TileBase {
-    pub fn byte_len(&self) -> usize {
-        self.rgba.len()
+    // Reuse the raster allocation for both display and later tone changes.
+    fn into_normal(mut self) -> Arc<RenderImage> {
+        for pixel in self.rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        image_from_bgra(self.width.into(), self.height.into(), self.rgba)
     }
 
-    /// Build a GPUI image in BGRA order, applying `mode` in the same pass.
-    /// Each theme has a dedicated branch so the per-pixel conversion never
-    /// re-dispatches, and Dim/Dark use lookup tables instead of transcendental
-    /// math per pixel.
-    pub fn to_image(&self, mode: ReadingMode) -> Arc<RenderImage> {
-        let width = u32::from(self.width);
-        let height = u32::from(self.height);
-        let src_pixels = self.rgba.as_chunks::<4>().0;
-        let mut out = vec![0u8; self.rgba.len()];
-        let dst_pixels = out.as_chunks_mut::<4>().0;
-        match mode {
-            ReadingMode::Normal => {
-                for (src, dst) in src_pixels.iter().zip(dst_pixels) {
-                    *dst = [src[2], src[1], src[0], src[3]];
-                }
-            }
-            ReadingMode::Dim => {
-                let lut = dim_lut();
-                for (src, dst) in src_pixels.iter().zip(dst_pixels) {
-                    *dst = [
-                        lut[usize::from(src[2])],
-                        lut[usize::from(src[1])],
-                        lut[usize::from(src[0])],
-                        src[3],
-                    ];
-                }
-            }
-            ReadingMode::Dark => {
-                let tables = dark_tables();
-                for (src, dst) in src_pixels.iter().zip(dst_pixels) {
-                    let (r, g, b) = dark_pixel_fast(tables, src[0], src[1], src[2]);
-                    *dst = [b, g, r, src[3]];
-                }
-            }
-            ReadingMode::Sepia => {
-                for (src, dst) in src_pixels.iter().zip(dst_pixels) {
-                    let (r, g, b) = sepia_pixel(src[0], src[1], src[2]);
-                    *dst = [b, g, r, src[3]];
-                }
+    #[cfg(test)]
+    fn to_image(&self, mode: ReadingMode) -> Arc<RenderImage> {
+        tone(&self.clone().into_normal(), mode)
+    }
+}
+
+fn tone(base: &Arc<RenderImage>, mode: ReadingMode) -> Arc<RenderImage> {
+    if mode == ReadingMode::Normal {
+        return base.clone();
+    }
+    let size = base.size(0);
+    let bytes = base.as_bytes(0).expect("raster has one frame");
+    let src_pixels = bytes.as_chunks::<4>().0;
+    let mut out = vec![0u8; bytes.len()];
+    let dst_pixels = out.as_chunks_mut::<4>().0;
+    match mode {
+        ReadingMode::Normal => unreachable!(),
+        ReadingMode::Dim => {
+            let lut = dim_lut();
+            for (src, dst) in src_pixels.iter().zip(dst_pixels) {
+                *dst = [
+                    lut[usize::from(src[0])],
+                    lut[usize::from(src[1])],
+                    lut[usize::from(src[2])],
+                    src[3],
+                ];
             }
         }
-        let buffer = image::RgbaImage::from_raw(width, height, out)
-            .expect("tile buffer always matches its dimensions");
-        let frame = image::Frame::new(buffer);
-        Arc::new(RenderImage::new(smallvec::smallvec![frame]))
+        ReadingMode::Dark => {
+            let tables = dark_tables();
+            for (src, dst) in src_pixels.iter().zip(dst_pixels) {
+                let (r, g, b) = dark_pixel_fast(tables, src[2], src[1], src[0]);
+                *dst = [b, g, r, src[3]];
+            }
+        }
+        ReadingMode::Sepia => {
+            for (src, dst) in src_pixels.iter().zip(dst_pixels) {
+                let (r, g, b) = sepia_pixel(src[2], src[1], src[0]);
+                *dst = [b, g, r, src[3]];
+            }
+        }
     }
+    image_from_bgra(size.width.0 as u32, size.height.0 as u32, out)
+}
+
+fn image_from_bgra(width: u32, height: u32, out: Vec<u8>) -> Arc<RenderImage> {
+    let buffer = image::RgbaImage::from_raw(width, height, out)
+        .expect("tile buffer always matches its dimensions");
+    let frame = image::Frame::new(buffer);
+    Arc::new(RenderImage::new(smallvec::smallvec![frame]))
 }
 
 /// A highlighter mask cropped to the highlighted area of one tile: the image
@@ -296,18 +304,20 @@ pub enum RenderKind {
 
 #[derive(Clone)]
 pub struct RenderRequest {
+    pub tab_id: u64,
     pub kind: RenderKind,
     pub doc: Arc<Document>,
     /// Light pixels, when a cached base can be toned instead of re-rasterized.
-    pub base: Option<Arc<TileBase>>,
+    pub base: Option<Arc<RenderImage>>,
     pub mode: ReadingMode,
 }
 
 pub struct RenderResult {
+    pub tab_id: u64,
     pub kind: RenderKind,
     pub mode: ReadingMode,
-    /// Present when this job rasterized a new light tile.
-    pub base: Option<Arc<TileBase>>,
+    /// Present when a toned image also produced a new light tile.
+    pub base: Option<Arc<RenderImage>>,
     pub image: Option<Arc<RenderImage>>,
     pub error: Option<String>,
 }
@@ -395,7 +405,7 @@ impl PoolShared {
     }
 }
 
-/// Per-tab pool of worker threads with a priority queue: visible tiles first,
+/// Shared pool of worker threads with a priority queue: visible tiles first,
 /// then margin tiles, then thumbnails. Stale generations and views that are no
 /// longer wanted are dropped before rendering starts.
 pub struct TilePool {
@@ -431,7 +441,7 @@ impl TilePool {
         }
     }
 
-    /// Async receiver drained by the reader's pump task, one per tab.
+    /// Async receiver drained by the reader's pump task, one per reader.
     pub fn results(&self) -> Receiver<RenderResult> {
         self.results.clone()
     }
@@ -542,8 +552,10 @@ fn worker_loop(shared: Arc<PoolShared>) {
             }
         };
 
+        let tab_id = job.request.tab_id;
         let result = match execute(job.request, &mut resources) {
             Ok((kind, mode, base, image)) => RenderResult {
+                tab_id,
                 kind,
                 mode,
                 base,
@@ -551,6 +563,7 @@ fn worker_loop(shared: Arc<PoolShared>) {
                 error: None,
             },
             Err((kind, mode, error)) => RenderResult {
+                tab_id,
                 kind,
                 mode,
                 base: None,
@@ -565,7 +578,7 @@ fn worker_loop(shared: Arc<PoolShared>) {
 type JobOutput = (
     RenderKind,
     ReadingMode,
-    Option<Arc<TileBase>>,
+    Option<Arc<RenderImage>>,
     Arc<RenderImage>,
 );
 type JobError = (RenderKind, ReadingMode, String);
@@ -579,6 +592,7 @@ fn execute(
         doc,
         base,
         mode,
+        ..
     } = request;
     let cached_base = base.is_some();
     let base = match base {
@@ -587,10 +601,10 @@ fn execute(
             let rendered = match kind {
                 RenderKind::Tile(key) => doc
                     .render_tile(key.page as usize, key.out_scale(), key.tile, resources)
-                    .map(Arc::new),
+                    .map(TileBase::into_normal),
                 RenderKind::Thumb(key) => doc
                     .render_thumbnail(key.page as usize, key.width_px, resources)
-                    .map(Arc::new),
+                    .map(TileBase::into_normal),
             };
             match rendered {
                 Ok(base) => base,
@@ -598,8 +612,8 @@ fn execute(
             }
         }
     };
-    let image = base.to_image(mode);
-    let new_base = (!cached_base).then_some(base);
+    let image = tone(&base, mode);
+    let new_base = (!cached_base && mode != ReadingMode::Normal).then_some(base);
     Ok((kind, mode, new_base, image))
 }
 
@@ -1337,8 +1351,11 @@ mod tests {
             height: 1,
             rgba: vec![10, 20, 30, 255],
         };
-        let image = base.to_image(ReadingMode::Normal);
+        let allocation = base.rgba.as_ptr();
+        let image = base.into_normal();
         let bytes = image.as_bytes(0).unwrap();
+        assert_eq!(allocation, bytes.as_ptr());
+        assert!(Arc::ptr_eq(&image, &tone(&image, ReadingMode::Normal)));
         assert_eq!(&bytes[..4], &[30, 20, 10, 255]);
     }
 
@@ -1526,6 +1543,7 @@ mod tests {
         assert!(pool.enqueue(
             0,
             RenderRequest {
+                tab_id: 42,
                 kind: RenderKind::Tile(key),
                 doc: doc.clone(),
                 base: None,
@@ -1534,6 +1552,7 @@ mod tests {
             generation,
         ));
         let first = wait_result(&pool);
+        assert_eq!(first.tab_id, 42);
         assert!(first.error.is_none(), "{:?}", first.error);
         let base = first.base.clone().expect("light base returned");
         assert!(first.image.is_some());
@@ -1546,6 +1565,7 @@ mod tests {
         assert!(pool.enqueue(
             0,
             RenderRequest {
+                tab_id: 42,
                 kind: RenderKind::Tile(key),
                 doc,
                 base: Some(base),
