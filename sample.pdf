@@ -1,0 +1,123 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+3 0 obj
+<< /Length 393 >>
+stream
+0.95 0.94 0.90 rg 0 0 612 792 re f
+0.16 0.16 0.20 rg BT /F1 26 Tf 56 720 Td (Sample Document - Page 1) Tj ET
+0.25 0.25 0.30 rg BT /F2 12 Tf 56 690 Td
+(This is page 1 of the rpdf redesign sample.) Tj 0 -18 Td
+(Continuous scrolling, fit width by default,) Tj 0 -18 Td
+(cursor-anchored zoom, thumbnails rail, search and selection.) Tj 0 -18 Td
+(Links and outlines render here too.) Tj 0 -18 Td
+ET
+endstream
+endobj
+4 0 obj
+<< /Length 393 >>
+stream
+0.95 0.94 0.90 rg 0 0 612 792 re f
+0.16 0.16 0.20 rg BT /F1 26 Tf 56 720 Td (Sample Document - Page 2) Tj ET
+0.25 0.25 0.30 rg BT /F2 12 Tf 56 690 Td
+(This is page 2 of the rpdf redesign sample.) Tj 0 -18 Td
+(Continuous scrolling, fit width by default,) Tj 0 -18 Td
+(cursor-anchored zoom, thumbnails rail, search and selection.) Tj 0 -18 Td
+(Links and outlines render here too.) Tj 0 -18 Td
+ET
+endstream
+endobj
+5 0 obj
+<< /Length 393 >>
+stream
+0.95 0.94 0.90 rg 0 0 612 792 re f
+0.16 0.16 0.20 rg BT /F1 26 Tf 56 720 Td (Sample Document - Page 3) Tj ET
+0.25 0.25 0.30 rg BT /F2 12 Tf 56 690 Td
+(This is page 3 of the rpdf redesign sample.) Tj 0 -18 Td
+(Continuous scrolling, fit width by default,) Tj 0 -18 Td
+(cursor-anchored zoom, thumbnails rail, search and selection.) Tj 0 -18 Td
+(Links and outlines render here too.) Tj 0 -18 Td
+ET
+endstream
+endobj
+6 0 obj
+<< /Length 393 >>
+stream
+0.95 0.94 0.90 rg 0 0 612 792 re f
+0.16 0.16 0.20 rg BT /F1 26 Tf 56 720 Td (Sample Document - Page 4) Tj ET
+0.25 0.25 0.30 rg BT /F2 12 Tf 56 690 Td
+(This is page 4 of the rpdf redesign sample.) Tj 0 -18 Td
+(Continuous scrolling, fit width by default,) Tj 0 -18 Td
+(cursor-anchored zoom, thumbnails rail, search and selection.) Tj 0 -18 Td
+(Links and outlines render here too.) Tj 0 -18 Td
+ET
+endstream
+endobj
+7 0 obj
+<< /Length 393 >>
+stream
+0.95 0.94 0.90 rg 0 0 612 792 re f
+0.16 0.16 0.20 rg BT /F1 26 Tf 56 720 Td (Sample Document - Page 5) Tj ET
+0.25 0.25 0.30 rg BT /F2 12 Tf 56 690 Td
+(This is page 5 of the rpdf redesign sample.) Tj 0 -18 Td
+(Continuous scrolling, fit width by default,) Tj 0 -18 Td
+(cursor-anchored zoom, thumbnails rail, search and selection.) Tj 0 -18 Td
+(Links and outlines render here too.) Tj 0 -18 Td
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 14 0 R /MediaBox [0 0 612 792] /Contents 3 0 R /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> >>
+endobj
+9 0 obj
+<< /Type /Page /Parent 14 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> >>
+endobj
+10 0 obj
+<< /Type /Page /Parent 14 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> >>
+endobj
+11 0 obj
+<< /Type /Page /Parent 14 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> >>
+endobj
+12 0 obj
+<< /Type /Page /Parent 14 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> >>
+endobj
+13 0 obj
+<< /Type /Outlines /First 15 0 R /Last 15 0 R /Count 1 >>
+endobj
+14 0 obj
+<< /Type /Pages /Kids [8 0 R 9 0 R 10 0 R 11 0 R 12 0 R] /Count 5 >>
+endobj
+15 0 obj
+<< /Title (Chapter One) /Parent 13 0 R /Dest [8 0 R /Fit] >>
+endobj
+16 0 obj
+<< /Type /Catalog /Pages 14 0 R /Outlines 13 0 R >>
+endobj
+xref
+0 17
+0000000000 65535 f 
+0000000009 00000 n 
+0000000084 00000 n 
+0000000154 00000 n 
+0000000598 00000 n 
+0000001042 00000 n 
+0000001486 00000 n 
+0000001930 00000 n 
+0000002374 00000 n 
+0000002511 00000 n 
+0000002648 00000 n 
+0000002786 00000 n 
+0000002924 00000 n 
+0000003062 00000 n 
+0000003136 00000 n 
+0000003221 00000 n 
+0000003298 00000 n 
+trailer
+<< /Size 17 /Root 16 0 R >>
+startxref
+3366
+%%EOF
