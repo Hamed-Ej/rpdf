@@ -31,20 +31,6 @@ pub enum Status {
     Failed,
 }
 
-impl Status {
-    pub fn label(&self) -> String {
-        match self {
-            Self::Idle if AUTOMATIC => "Automatic updates on".into(),
-            Self::Idle => "Development build · check only".into(),
-            Self::Checking => "Checking for updates…".into(),
-            Self::Current => "Up to date".into(),
-            Self::Available(v) => format!("v{v} available · check only"),
-            Self::Installed(v) => format!("v{v} installed · reopen to use"),
-            Self::Failed => "Update failed · try again".into(),
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,

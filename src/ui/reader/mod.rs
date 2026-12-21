@@ -12,6 +12,7 @@ use crate::document::{
     TILE_SIZE, ThumbKey, TileKey, TilePool, build_highlight_mask, default_worker_count, dpr_milli,
     out_scale_from_micros, out_scale_micros,
 };
+use crate::i18n::{self, Language};
 use crate::state::{self, Bookmark, Highlight, HighlightColor, SavedState, SidebarMode};
 use crate::text::{PageText, SearchOptions};
 use crate::theme::{self, Theme, ThemeKind};
@@ -280,12 +281,12 @@ enum SidebarTab {
 impl SidebarTab {
     const SWITCHABLE: [SidebarTab; 3] = [Self::Pages, Self::Outline, Self::Bookmarks];
 
-    fn label(self) -> &'static str {
+    fn label(self, lang: Language) -> &'static str {
         match self {
-            Self::Pages => "Pages",
-            Self::Search => "Search",
-            Self::Outline => "Outline",
-            Self::Bookmarks => "Bookmarks",
+            Self::Pages => i18n::pick(lang, "Pages", "Páginas"),
+            Self::Search => i18n::pick(lang, "Search", "Busca"),
+            Self::Outline => i18n::pick(lang, "Outline", "Sumário"),
+            Self::Bookmarks => i18n::pick(lang, "Bookmarks", "Favoritos"),
         }
     }
 
@@ -963,6 +964,10 @@ pub struct ReaderView {
     last_saved: Option<SavedState>,
     /// User-selected application theme (Settings dialog).
     themes: theme::ThemePreferences,
+    /// Resolved UI language (English or Brazilian Portuguese).
+    language: Language,
+    /// Explicitly chosen language persisted to `state.json`, or `None` for OS locale.
+    saved_language: Option<Language>,
     /// Settings dialog visibility.
     settings_open: bool,
     shortcuts: shortcuts::Bindings,
@@ -1059,6 +1064,8 @@ impl ReaderView {
             highlight_rev: 0,
             last_saved: None,
             themes: saved.theme,
+            language: saved.language(),
+            saved_language: saved.language,
             settings_open: false,
             shortcuts,
             shortcut_editor: None,
@@ -1309,6 +1316,7 @@ impl ReaderView {
             highlights: self.highlights.clone(),
             highlight_color: self.highlight_color,
             theme: self.themes,
+            language: self.saved_language,
             shortcuts: self.shortcuts.overrides.clone(),
             ..SavedState::default()
         };
@@ -1554,7 +1562,7 @@ impl ReaderView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open a PDF".into()),
+            prompt: Some(i18n::pick(self.language, "Open a PDF", "Abrir um PDF").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else {
@@ -1583,7 +1591,15 @@ impl ReaderView {
                 self.activate_tab(self.tabs.len() - 1, Some(self.active), cx);
                 return;
             }
-            Err(err) => self.error = Some(format!("{err:#}").into()),
+            Err(err) => {
+                self.error = Some(
+                    match self.language {
+                        Language::En => format!("{err:#}"),
+                        Language::PtBr => format!("Não foi possível abrir o PDF: {err:#}"),
+                    }
+                    .into(),
+                )
+            }
         }
         cx.notify();
     }

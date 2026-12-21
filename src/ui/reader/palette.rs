@@ -93,6 +93,8 @@ fn rank(label: &str, query: &str) -> Option<usize> {
 fn page_number(query: &str, count: usize) -> Option<usize> {
     let n = query
         .strip_prefix("page ")
+        .or_else(|| query.strip_prefix("página "))
+        .or_else(|| query.strip_prefix("pagina "))
         .unwrap_or(query)
         .trim()
         .parse::<usize>()
@@ -171,7 +173,11 @@ impl ReaderView {
                     Entry::new(
                         kind.label(),
                         Icon::Book,
-                        if kind.is_dark() { "Dark" } else { "Light" },
+                        if kind.is_dark() {
+                            i18n::pick(self.language, "Dark", "Escuro")
+                        } else {
+                            i18n::pick(self.language, "Light", "Claro")
+                        },
                         Command::Theme(kind),
                     )
                 })
@@ -189,7 +195,10 @@ impl ReaderView {
             entries.insert(
                 0,
                 Entry::new(
-                    format!("Go to page {}", page + 1),
+                    match self.language {
+                        Language::En => format!("Go to page {}", page + 1),
+                        Language::PtBr => format!("Ir para página {}", page + 1),
+                    },
                     Icon::Page,
                     "",
                     Command::Page(page),
@@ -206,23 +215,28 @@ impl ReaderView {
     }
 
     fn commands(&self, needle: &str) -> Vec<Entry> {
+        let lang = self.language;
         let mut entries = Vec::new();
 
         entries.push(Entry::new(
-            "Open PDF",
+            i18n::pick(lang, "Open PDF", "Abrir PDF"),
             Icon::FolderOpen,
             self.shortcuts.hint(Shortcut::OpenDocument),
             Command::Run(|r, w, cx| r.pick_file(w, cx)),
         ));
 
         entries.push(Entry::new(
-            "Keyboard shortcuts",
+            i18n::pick(lang, "Keyboard shortcuts", "Atalhos de teclado"),
             Icon::More,
             "",
             Command::Run(|r, w, cx| r.edit_shortcuts(w, cx)),
         ));
         entries.push(Entry::new(
-            "Settings and app themes",
+            i18n::pick(
+                lang,
+                "Settings and app themes",
+                "Configurações e temas do app",
+            ),
             Icon::More,
             "",
             Command::Run(|r, _, _| r.settings_open = true),
@@ -230,84 +244,84 @@ impl ReaderView {
 
         if let Some(tab) = self.tabs.get(self.active) {
             entries.push(Entry::new(
-                "Find in document",
+                i18n::pick(lang, "Find in document", "Pesquisar no documento"),
                 Icon::Search,
                 self.shortcuts.hint(Shortcut::SearchOpen),
                 Command::Run(|r, w, cx| r.search_open(&SearchOpen, w, cx)),
             ));
 
             entries.push(Entry::new(
-                "Fit width",
+                i18n::pick(lang, "Fit width", "Ajustar à largura"),
                 Icon::FitWidth,
                 "Ctrl 0",
                 Command::Run(|r, w, cx| r.fit_width_action(&FitWidthAction, w, cx)),
             ));
 
             entries.push(Entry::new(
-                "Fit page",
+                i18n::pick(lang, "Fit page", "Ajustar à página"),
                 Icon::FitPage,
                 "",
                 Command::Run(|r, w, cx| r.fit_page_action(&FitPageAction, w, cx)),
             ));
 
             entries.push(Entry::new(
-                "Toggle focus mode",
+                i18n::pick(lang, "Toggle focus mode", "Alternar modo foco"),
                 Icon::Focus,
                 self.shortcuts.hint(Shortcut::ToggleFocusMode),
                 Command::Run(|r, w, cx| r.toggle_focus_mode(&ToggleFocusMode, w, cx)),
             ));
 
             entries.push(Entry::new(
-                "Toggle fullscreen",
+                i18n::pick(lang, "Toggle fullscreen", "Alternar tela cheia"),
                 Icon::Fullscreen,
                 self.shortcuts.hint(Shortcut::ToggleFullscreen),
                 Command::Run(|r, w, cx| r.toggle_fullscreen(&ToggleFullscreen, w, cx)),
             ));
 
             entries.push(Entry::new(
-                "Copy page text",
+                i18n::pick(lang, "Copy page text", "Copiar texto da página"),
                 Icon::FileText,
                 "",
                 Command::Run(|r, _, cx| r.copy_page_text(cx)),
             ));
 
             entries.push(Entry::new(
-                "First page",
+                i18n::pick(lang, "First page", "Primeira página"),
                 Icon::ChevronFirst,
                 "Home",
                 Command::Run(|r, w, cx| r.first_page(&FirstPage, w, cx)),
             ));
 
             entries.push(Entry::new(
-                "Last page",
+                i18n::pick(lang, "Last page", "Última página"),
                 Icon::ChevronLast,
                 "End",
                 Command::Run(|r, w, cx| r.last_page(&LastPage, w, cx)),
             ));
 
             entries.push(Entry::new(
-                "Zoom in",
+                i18n::pick(lang, "Zoom in", "Aumentar zoom"),
                 Icon::Zoom,
                 "Ctrl +",
                 Command::Run(|r, w, cx| r.zoom_in(&ZoomIn, w, cx)),
             ));
 
             entries.push(Entry::new(
-                "Zoom out",
+                i18n::pick(lang, "Zoom out", "Diminuir zoom"),
                 Icon::Minus,
                 "Ctrl -",
                 Command::Run(|r, w, cx| r.zoom_out(&ZoomOut, w, cx)),
             ));
 
             entries.push(Entry::new(
-                "Toggle bookmark",
+                i18n::pick(lang, "Toggle bookmark", "Alternar favorito"),
                 Icon::Bookmark,
                 self.shortcuts.hint(Shortcut::ToggleBookmark),
                 Command::Run(|r, _, cx| r.toggle_bookmark(cx)),
             ));
 
             entries.push(Entry::new(
-                "Go back",
+                i18n::pick(lang, "Go back", "Voltar"),
                 Icon::ChevronLeft,
                 "Alt Left",
                 Command::Run(|r, w, cx| r.go_back(&GoBack, w, cx)),
@@ -315,33 +329,36 @@ impl ReaderView {
 
             if !self.focus_mode && !self.fullscreen {
                 entries.push(Entry::new(
-                    "Toggle sidebar",
+                    i18n::pick(lang, "Toggle sidebar", "Alternar barra lateral"),
                     Icon::List,
                     self.shortcuts.hint(Shortcut::ToggleRail),
                     Command::Run(|r, w, cx| r.toggle_rail(&ToggleRail, w, cx)),
                 ));
             }
             entries.push(Entry::new(
-                "Go to page",
+                i18n::pick(lang, "Go to page", "Ir para página"),
                 Icon::Page,
                 self.shortcuts.hint(Shortcut::JumpToPage),
                 Command::Run(|r, w, cx| r.jump_to_page(&JumpToPage, w, cx)),
             ));
             entries.push(Entry::new(
-                "Close tab",
+                i18n::pick(lang, "Close tab", "Fechar aba"),
                 Icon::Close,
                 self.shortcuts.hint(Shortcut::CloseTab),
                 Command::Run(|r, _, cx| r.close_tab(r.active, cx)),
             ));
             entries.push(Entry::new(
-                "Toggle highlight",
+                i18n::pick(lang, "Toggle highlight", "Alternar destaque"),
                 Icon::Highlighter,
                 self.shortcuts.hint(Shortcut::ToggleHighlight),
                 Command::Run(|r, _, cx| r.toggle_highlight(cx)),
             ));
             for percent in super::toolbar::ZOOM_PRESETS {
                 entries.push(Entry::new(
-                    format!("Zoom to {percent}%"),
+                    match lang {
+                        Language::En => format!("Zoom to {percent}%"),
+                        Language::PtBr => format!("Zoom em {percent}%"),
+                    },
                     Icon::Zoom,
                     "",
                     Command::Zoom(percent),
@@ -350,7 +367,10 @@ impl ReaderView {
             for bookmark in self.active_bookmarks() {
                 if (1..=tab.doc.page_count()).contains(&bookmark.page) {
                     entries.push(Entry::new(
-                        format!("Bookmark · Page {}", bookmark.page),
+                        match lang {
+                            Language::En => format!("Bookmark · Page {}", bookmark.page),
+                            Language::PtBr => format!("Favorito · Página {}", bookmark.page),
+                        },
                         Icon::Bookmark,
                         "",
                         Command::Page(bookmark.page - 1),
@@ -359,7 +379,14 @@ impl ReaderView {
             }
             for mode in ReadingMode::ALL {
                 entries.push(Entry::new(
-                    format!("Page theme · {}", mode.label()),
+                    match lang {
+                        Language::En => {
+                            format!("Page theme · {}", i18n::reading_mode_label(mode, lang))
+                        }
+                        Language::PtBr => {
+                            format!("Tema da página · {}", i18n::reading_mode_label(mode, lang))
+                        }
+                    },
                     Icon::Page,
                     "",
                     Command::Mode(mode),
@@ -370,7 +397,7 @@ impl ReaderView {
                     entries.push(Entry::new(
                         other.name.to_string(),
                         Icon::FileText,
-                        "Switch tab",
+                        i18n::pick(lang, "Switch tab", "Trocar aba"),
                         Command::Tab(i),
                     ));
                 }
@@ -383,7 +410,10 @@ impl ReaderView {
                         entries.push(Entry::new(
                             heading.title.to_string(),
                             Icon::List,
-                            format!("Page {}", page + 1),
+                            match lang {
+                                Language::En => format!("Page {}", page + 1),
+                                Language::PtBr => format!("Página {}", page + 1),
+                            },
                             Command::Page(page),
                         ));
                     }
@@ -391,18 +421,22 @@ impl ReaderView {
             }
         }
         entries.push(Entry::new(
-            "Pick app theme",
+            i18n::pick(lang, "Pick app theme", "Escolher tema do app"),
             Icon::Book,
             self.shortcuts.hint(Shortcut::PickTheme),
             Command::Run(|r, w, cx| r.pick_theme(&PickTheme, w, cx)),
         ));
-        for (label, mode) in [
-            ("System", theme::Appearance::System),
-            ("Light", theme::Appearance::Light),
-            ("Dark", theme::Appearance::Dark),
+        for mode in [
+            theme::Appearance::System,
+            theme::Appearance::Light,
+            theme::Appearance::Dark,
         ] {
+            let label = i18n::appearance_label(mode, lang);
             entries.push(Entry::new(
-                format!("Appearance · {label}"),
+                match lang {
+                    Language::En => format!("Appearance · {label}"),
+                    Language::PtBr => format!("Aparência · {label}"),
+                },
                 Icon::Book,
                 "",
                 Command::Appearance(mode),
@@ -507,10 +541,15 @@ impl ReaderView {
 
     pub(super) fn command_palette(&self, t: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.palette.as_ref()?;
+        let lang = self.language;
         let prompt = match p.picker {
-            Picker::Themes => "Preview an app theme",
-            Picker::Pages => "Enter a page number",
-            Picker::Commands => "Search commands, tabs, headings or page number",
+            Picker::Themes => i18n::pick(lang, "Preview an app theme", "Visualizar um tema do app"),
+            Picker::Pages => i18n::pick(lang, "Enter a page number", "Digite o número da página"),
+            Picker::Commands => i18n::pick(
+                lang,
+                "Search commands, tabs, headings or page number",
+                "Buscar comandos, abas, tópicos ou número da página",
+            ),
         };
         let mut list = div().flex().flex_col().p(px(6.0)).gap(px(2.0));
         for (i, entry) in p.entries.iter().enumerate().skip(p.start).take(VISIBLE) {
@@ -549,9 +588,13 @@ impl ReaderView {
         if p.entries.is_empty() {
             list = list.child(div().p(px(14.0)).text_color(t.muted).child(
                 if p.picker == Picker::Pages {
-                    format!("Pages 1–{}", self.tabs[self.active].doc.page_count())
+                    let count = self.tabs[self.active].doc.page_count();
+                    match lang {
+                        Language::En => format!("Pages 1–{count}"),
+                        Language::PtBr => format!("Páginas 1–{count}"),
+                    }
                 } else {
-                    "No matches".to_string()
+                    i18n::pick(lang, "No matches", "Sem resultados").to_string()
                 },
             ));
         }
@@ -596,7 +639,11 @@ impl ReaderView {
                     .py(px(9.0))
                     .text_color(t.muted)
                     .text_size(px(11.0))
-                    .child("↑ ↓  Navigate      Enter  Run")
+                    .child(i18n::pick(
+                        lang,
+                        "↑ ↓  Navigate      Enter  Run",
+                        "↑ ↓  Navegar      Enter  Executar",
+                    ))
                     .child(format!(
                         "{} / {}",
                         (p.selected + 1).min(p.entries.len()),

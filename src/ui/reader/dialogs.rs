@@ -7,6 +7,7 @@ use super::*;
 
 impl ReaderView {
     pub(super) fn empty_state(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let lang = self.language;
         div()
             .flex()
             .flex_col()
@@ -39,7 +40,11 @@ impl ReaderView {
                         div()
                             .text_size(px(theme::TEXT_LABEL))
                             .text_color(theme.muted)
-                            .child("Drop a PDF here to start reading."),
+                            .child(i18n::pick(
+                                lang,
+                                "Drop a PDF here to start reading.",
+                                "Arraste um PDF aqui para começar a ler.",
+                            )),
                     ),
             )
             .child(
@@ -60,7 +65,7 @@ impl ReaderView {
                     .active(|style| style.opacity(0.85))
                     .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx)))
                     .child(Icon::element(Icon::FolderOpen, 13.0, theme.accent_ink))
-                    .child("Open a PDF")
+                    .child(i18n::pick(lang, "Open a PDF", "Abrir um PDF"))
                     .child(super::chrome::kbd(
                         self.shortcuts.hint(Shortcut::OpenDocument),
                         theme.accent_ink,
@@ -68,6 +73,7 @@ impl ReaderView {
             )
             .child(super::chrome::commands_button(
                 theme,
+                lang,
                 self.shortcuts.hint(Shortcut::OpenPalette),
                 cx.listener(|this, _, window, cx| this.open_palette(&OpenPalette, window, cx)),
             ))
@@ -82,7 +88,7 @@ impl ReaderView {
                         this.settings_open = true;
                         cx.notify();
                     }))
-                    .child("Settings"),
+                    .child(i18n::pick(lang, "Settings", "Configurações")),
             )
             .into_any_element()
     }
@@ -189,6 +195,7 @@ impl ReaderView {
             return div().into_any_element();
         }
         let fade = fade_in(self.settings_since, DIALOG_FADE_SECS, self.reduce_motion);
+        let lang = self.language;
         use theme::Appearance;
         let mut modes = div()
             .flex()
@@ -196,11 +203,8 @@ impl ReaderView {
             .bg(theme.surface)
             .rounded(px(theme::RADIUS_CONTROL))
             .p(px(3.0));
-        for (mode, label) in [
-            (Appearance::System, "System"),
-            (Appearance::Dark, "Dark"),
-            (Appearance::Light, "Light"),
-        ] {
+        for mode in [Appearance::System, Appearance::Dark, Appearance::Light] {
+            let label = i18n::appearance_label(mode, lang);
             let active = self.themes.mode == mode;
             modes = modes.child(
                 super::chrome::segment(label, active, theme)
@@ -219,6 +223,29 @@ impl ReaderView {
                         );
                     }))
                     .child(label),
+            );
+        }
+        let mut languages = div()
+            .flex()
+            .gap(px(4.0))
+            .bg(theme.surface)
+            .rounded(px(theme::RADIUS_CONTROL))
+            .p(px(3.0));
+        for candidate in Language::ALL {
+            let active = self.language == candidate;
+            languages = languages.child(
+                super::chrome::segment(format!("lang-{}", candidate.slug()), active, theme)
+                    .flex_1()
+                    .h(px(26.0))
+                    .text_size(px(theme::TEXT_LABEL))
+                    .text_color(if active { theme.accent_text } else { theme.ink })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.language = candidate;
+                        this.saved_language = Some(candidate);
+                        this.persist_state();
+                        cx.notify();
+                    }))
+                    .child(candidate.label()),
             );
         }
         let mut families = div().flex().flex_col().gap(px(4.0));
@@ -270,11 +297,11 @@ impl ReaderView {
                                     .text_size(px(15.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.ink)
-                                    .child("Settings"),
+                                    .child(i18n::pick(lang, "Settings", "Configurações")),
                             )
                             .child(text_button(
                                 "settings-shortcuts",
-                                "Shortcuts",
+                                i18n::pick(lang, "Shortcuts", "Atalhos"),
                                 theme,
                                 cx.listener(|this, _, window, cx| this.edit_shortcuts(window, cx)),
                             ))
@@ -308,10 +335,35 @@ impl ReaderView {
                             .gap(px(theme::SPACE_2))
                             .text_size(px(theme::TEXT_LABEL))
                             .text_color(theme.muted)
-                            .child(div().flex_1().pl(px(theme::SPACE_2)).child("Dark theme"))
-                            .child(div().flex_1().pl(px(theme::SPACE_2)).child("Light theme")),
+                            .child(div().flex_1().pl(px(theme::SPACE_2)).child(i18n::pick(
+                                lang,
+                                "Dark theme",
+                                "Tema escuro",
+                            )))
+                            .child(div().flex_1().pl(px(theme::SPACE_2)).child(i18n::pick(
+                                lang,
+                                "Light theme",
+                                "Tema claro",
+                            ))),
                     )
                     .child(families)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .border_t_1()
+                            .border_color(theme.hairline)
+                            .pt(px(theme::SPACE_2))
+                            .child(
+                                div()
+                                    .pl(px(theme::SPACE_2))
+                                    .text_size(px(theme::TEXT_LABEL))
+                                    .text_color(theme.muted)
+                                    .child(i18n::pick(lang, "Language", "Idioma")),
+                            )
+                            .child(languages),
+                    )
                     .child(
                         div()
                             .flex()
@@ -331,7 +383,10 @@ impl ReaderView {
                                         div()
                                             .text_size(px(theme::TEXT_CAPTION))
                                             .text_color(theme.muted)
-                                            .child(self.update_status.label()),
+                                            .child(i18n::update_status_label(
+                                                &self.update_status,
+                                                lang,
+                                            )),
                                     ),
                             )
                             .when(
@@ -342,7 +397,11 @@ impl ReaderView {
                                 |row| {
                                     row.child(text_button(
                                         "check-updates",
-                                        "Check for updates",
+                                        i18n::pick(
+                                            lang,
+                                            "Check for updates",
+                                            "Verificar atualizações",
+                                        ),
                                         theme,
                                         cx.listener(|this, _, _, cx| this.check_updates(cx)),
                                     ))
@@ -357,6 +416,7 @@ impl ReaderView {
         let Some(url) = self.external_link.clone() else {
             return div().into_any_element();
         };
+        let lang = self.language;
         let fade = fade_in(self.link_since, DIALOG_FADE_SECS, self.reduce_motion);
         div()
             .absolute()
@@ -385,7 +445,11 @@ impl ReaderView {
                             .text_size(px(theme::TEXT_LABEL))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink)
-                            .child("Open external link?"),
+                            .child(i18n::pick(
+                                lang,
+                                "Open external link?",
+                                "Abrir link externo?",
+                            )),
                     )
                     .child(
                         div()
@@ -408,12 +472,18 @@ impl ReaderView {
                             .justify_end()
                             .gap(px(theme::SPACE_2))
                             .child(
-                                text_button("link-cancel", "Cancel", theme, |_, _, _| {}).on_click(
-                                    cx.listener(|this, _, _, cx| {
+                                text_button(
+                                    "link-cancel",
+                                    i18n::pick(lang, "Cancel", "Cancelar"),
+                                    theme,
+                                    |_, _, _| {},
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.external_link = None;
                                         cx.notify();
-                                    }),
-                                ),
+                                    },
+                                )),
                             )
                             .child(
                                 div()
@@ -438,7 +508,7 @@ impl ReaderView {
                                             cx.notify();
                                         }
                                     }))
-                                    .child("Open link"),
+                                    .child(i18n::pick(lang, "Open link", "Abrir link")),
                             ),
                     ),
             )

@@ -33,20 +33,36 @@ impl Shortcut {
         Self::ToggleNight,
         Self::PickTheme,
     ];
-    fn spec(self) -> (&'static str, &'static str, &'static str) {
+    fn spec(self) -> (&'static str, &'static str) {
         match self {
-            Self::OpenPalette => ("open-palette", "Commands", "ctrl-k"),
-            Self::OpenDocument => ("open-document", "Open PDF", "ctrl-o"),
-            Self::CloseTab => ("close-tab", "Close tab", "ctrl-w"),
-            Self::SearchOpen => ("search-open", "Find in document", "ctrl-f"),
-            Self::JumpToPage => ("jump-to-page", "Go to page", "ctrl-g"),
-            Self::ToggleRail => ("toggle-rail", "Toggle sidebar", "ctrl-b"),
-            Self::ToggleBookmark => ("toggle-bookmark", "Toggle bookmark", "ctrl-d"),
-            Self::ToggleHighlight => ("toggle-highlight", "Toggle highlight", "ctrl-shift-h"),
-            Self::ToggleFocusMode => ("toggle-focus-mode", "Focus mode", "ctrl-shift-f"),
-            Self::ToggleFullscreen => ("toggle-fullscreen", "Fullscreen", "f11"),
-            Self::ToggleNight => ("toggle-night", "Toggle dark pages", "ctrl-shift-d"),
-            Self::PickTheme => ("pick-theme", "Pick app theme", "ctrl-shift-a"),
+            Self::OpenPalette => ("open-palette", "ctrl-k"),
+            Self::OpenDocument => ("open-document", "ctrl-o"),
+            Self::CloseTab => ("close-tab", "ctrl-w"),
+            Self::SearchOpen => ("search-open", "ctrl-f"),
+            Self::JumpToPage => ("jump-to-page", "ctrl-g"),
+            Self::ToggleRail => ("toggle-rail", "ctrl-b"),
+            Self::ToggleBookmark => ("toggle-bookmark", "ctrl-d"),
+            Self::ToggleHighlight => ("toggle-highlight", "ctrl-shift-h"),
+            Self::ToggleFocusMode => ("toggle-focus-mode", "ctrl-shift-f"),
+            Self::ToggleFullscreen => ("toggle-fullscreen", "f11"),
+            Self::ToggleNight => ("toggle-night", "ctrl-shift-d"),
+            Self::PickTheme => ("pick-theme", "ctrl-shift-a"),
+        }
+    }
+    fn label(self, lang: Language) -> &'static str {
+        match self {
+            Self::OpenPalette => i18n::pick(lang, "Commands", "Comandos"),
+            Self::OpenDocument => i18n::pick(lang, "Open PDF", "Abrir PDF"),
+            Self::CloseTab => i18n::pick(lang, "Close tab", "Fechar aba"),
+            Self::SearchOpen => i18n::pick(lang, "Find in document", "Pesquisar no documento"),
+            Self::JumpToPage => i18n::pick(lang, "Go to page", "Ir para página"),
+            Self::ToggleRail => i18n::pick(lang, "Toggle sidebar", "Alternar barra lateral"),
+            Self::ToggleBookmark => i18n::pick(lang, "Toggle bookmark", "Alternar favorito"),
+            Self::ToggleHighlight => i18n::pick(lang, "Toggle highlight", "Alternar destaque"),
+            Self::ToggleFocusMode => i18n::pick(lang, "Focus mode", "Modo foco"),
+            Self::ToggleFullscreen => i18n::pick(lang, "Fullscreen", "Tela cheia"),
+            Self::ToggleNight => i18n::pick(lang, "Toggle dark pages", "Alternar páginas escuras"),
+            Self::PickTheme => i18n::pick(lang, "Pick app theme", "Escolher tema do app"),
         }
     }
     fn action(self) -> Box<dyn Action> {
@@ -148,7 +164,7 @@ impl Bindings {
     }
 
     fn key(&self, item: Shortcut) -> &str {
-        let (id, _, default) = item.spec();
+        let (id, default) = item.spec();
         self.overrides.get(id).map_or(default, String::as_str)
     }
 
@@ -172,7 +188,7 @@ impl Bindings {
     pub(super) fn load(saved: &BTreeMap<String, String>, cx: &mut App) -> Self {
         let mut result = Self::default();
         for item in Shortcut::ALL {
-            let (id, _, default) = item.spec();
+            let (id, default) = item.spec();
             if let Some(raw) = saved.get(id)
                 && let Ok(stroke) = Keystroke::parse_with_os(raw, cx.platform_info().os)
                 && let Some(key) = chord(&stroke)
@@ -217,7 +233,7 @@ impl Bindings {
     }
 
     fn store(&mut self, item: Shortcut, key: String) {
-        let (id, _, default) = item.spec();
+        let (id, default) = item.spec();
         if key == default {
             self.overrides.remove(id);
         } else {
@@ -344,13 +360,15 @@ impl ReaderView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use super::chrome::{kbd, popover, text_button};
+        let lang = self.language;
         let mut rows = div().flex().flex_col().gap(px(1.0));
         for item in Shortcut::ALL {
-            let (id, label, default) = item.spec();
+            let (id, default) = item.spec();
+            let label = item.label(lang);
             let recording = editor.recording == Some(item);
             let changed = self.shortcuts.key(item) != default;
             let hint = if recording {
-                "Press keys…".into()
+                i18n::pick(lang, "Press keys…", "Pressione as teclas…").into()
             } else {
                 self.shortcuts.hint(item)
             };
@@ -399,7 +417,7 @@ impl ReaderView {
                             .on_click(cx.listener(move |r, _, _, cx| {
                                 r.set_shortcut(item, default.into(), cx)
                             }))
-                            .child("Reset"),
+                            .child(i18n::pick(lang, "Reset", "Redefinir")),
                     )
                 }));
             rows = rows.child(row);
@@ -411,7 +429,7 @@ impl ReaderView {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(action.spec().1)
+                        .child(action.label(lang))
                         .child(kbd(self.shortcuts.hint(key), t.ink))
                 };
                 div()
@@ -427,11 +445,11 @@ impl ReaderView {
                             .flex()
                             .flex_col()
                             .gap(px(3.0))
-                            .child(
-                                div()
-                                    .text_color(t.muted)
-                                    .child("Shortcut in use. Swap these bindings?"),
-                            )
+                            .child(div().text_color(t.muted).child(i18n::pick(
+                                lang,
+                                "Shortcut in use. Swap these bindings?",
+                                "Atalho em uso. Trocar essas combinações?",
+                            )))
                             .child(line(item, other))
                             .child(line(other, item)),
                     )
@@ -446,11 +464,11 @@ impl ReaderView {
                             .px(px(10.0))
                             .py(px(6.0))
                             .on_click(cx.listener(|r, _, _, cx| r.overwrite_shortcut(cx)))
-                            .child("Overwrite"),
+                            .child(i18n::pick(lang, "Overwrite", "Substituir")),
                     )
                     .child(text_button(
                         "cancel-overwrite",
-                        "Cancel",
+                        i18n::pick(lang, "Cancel", "Cancelar"),
                         t,
                         cx.listener(|r, _, _, cx| {
                             r.shortcut_editor = Some(Editor::default());
@@ -461,14 +479,26 @@ impl ReaderView {
             (_, error) => div()
                 .text_color(if error.is_some() { t.danger } else { t.muted })
                 .child(match error {
-                    Some(AssignmentError::Reserved) => {
-                        "This shortcut is reserved for editing or navigation."
-                    }
-                    Some(AssignmentError::Invalid) => {
-                        "Use Ctrl or Alt with a letter or digit, or press F1–F12."
-                    }
-                    _ if editor.recording.is_some() => "Press a new shortcut, or Esc to cancel.",
-                    _ => "Click a row, then press Ctrl or Alt with a letter or digit, or F1–F12.",
+                    Some(AssignmentError::Reserved) => i18n::pick(
+                        lang,
+                        "This shortcut is reserved for editing or navigation.",
+                        "Este atalho é reservado para edição ou navegação.",
+                    ),
+                    Some(AssignmentError::Invalid) => i18n::pick(
+                        lang,
+                        "Use Ctrl or Alt with a letter or digit, or press F1–F12.",
+                        "Use Ctrl ou Alt com uma letra ou número, ou pressione F1–F12.",
+                    ),
+                    _ if editor.recording.is_some() => i18n::pick(
+                        lang,
+                        "Press a new shortcut, or Esc to cancel.",
+                        "Pressione um novo atalho ou Esc para cancelar.",
+                    ),
+                    _ => i18n::pick(
+                        lang,
+                        "Click a row, then press Ctrl or Alt with a letter or digit, or F1–F12.",
+                        "Clique em uma linha e pressione Ctrl ou Alt com uma letra ou número, ou F1–F12.",
+                    ),
                 }),
         };
         let panel = popover(t)
@@ -486,12 +516,12 @@ impl ReaderView {
                             .flex_1()
                             .text_size(px(15.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Keyboard shortcuts"),
+                            .child(i18n::pick(lang, "Keyboard shortcuts", "Atalhos de teclado")),
                     )
                     .when(!self.shortcuts.overrides.is_empty(), |d| {
                         d.child(text_button(
                             "reset-shortcuts",
-                            "Reset all",
+                            i18n::pick(lang, "Reset all", "Redefinir tudo"),
                             t,
                             cx.listener(|r, _, _, cx| {
                                 r.shortcuts = Bindings::default();
@@ -501,7 +531,7 @@ impl ReaderView {
                     })
                     .child(text_button(
                         "done-shortcuts",
-                        "Done",
+                        i18n::pick(lang, "Done", "Concluído"),
                         t,
                         cx.listener(|r, _, _, cx| {
                             r.shortcut_editor = None;
@@ -551,7 +581,7 @@ mod tests {
     fn defaults_are_unique_and_recordable() {
         let bindings = Bindings::default();
         for item in Shortcut::ALL {
-            let key = item.spec().2;
+            let key = item.spec().1;
             assert_eq!(chord(&Keystroke::parse(key).unwrap()).as_deref(), Some(key));
             assert!(!reserved(key));
             assert!(bindings.conflict(item, key).is_none());

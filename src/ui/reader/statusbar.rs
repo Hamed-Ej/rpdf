@@ -69,45 +69,65 @@ impl ReaderView {
         }
         let tab = self.tabs.get(self.active);
         let count = tab.map_or(0, |t| t.doc.page_count());
+        let lang = self.language;
         let mut parts = Vec::new();
         if matches!(self.update_status, UpdateStatus::Installed(_)) {
-            parts.push("Updated · reopen rPDF".to_string());
+            parts.push(
+                i18n::pick(lang, "Updated · reopen rPDF", "Atualizado · reabra o rPDF").to_string(),
+            );
         }
         if self.search.open && !self.search.query.is_empty() {
             let hits = self.search.hits.len();
             parts.push(
                 if !self.search_config_matches() || self.search.scanned.len() < count {
-                    format!(
-                        "Searching {}/{}",
-                        self.search.scanned.len().min(count),
-                        count
-                    )
+                    let scanned = self.search.scanned.len().min(count);
+                    match lang {
+                        Language::En => format!("Searching {scanned}/{count}"),
+                        Language::PtBr => format!("Pesquisando {scanned}/{count}"),
+                    }
                 } else if hits == 0 {
-                    "No matches".to_string()
+                    i18n::pick(lang, "No matches", "Sem resultados").to_string()
                 } else if let Some(current) = self.search.current {
-                    format!("Match {} of {hits}", current + 1)
+                    match lang {
+                        Language::En => format!("Match {} of {hits}", current + 1),
+                        Language::PtBr => format!("Resultado {} de {hits}", current + 1),
+                    }
                 } else {
-                    format!("{hits} matches")
+                    match lang {
+                        Language::En => format!("{hits} matches"),
+                        Language::PtBr => format!("{hits} resultados"),
+                    }
                 },
             );
         } else if let Some(tab) = tab
             && count > 0
         {
             if self.status.until.is_some() {
-                parts.push(format!(
-                    "Page {} of {count} · {:.0}%",
-                    tab.page + 1,
-                    tab.zoom * 100.0
-                ));
+                parts.push(match lang {
+                    Language::En => format!(
+                        "Page {} of {count} · {:.0}%",
+                        tab.page + 1,
+                        tab.zoom * 100.0
+                    ),
+                    Language::PtBr => format!(
+                        "Página {} de {count} · {:.0}%",
+                        tab.page + 1,
+                        tab.zoom * 100.0
+                    ),
+                });
             }
             if !tab.in_flight.is_empty() {
-                parts.push("Rendering…".to_string());
+                parts.push(i18n::pick(lang, "Rendering…", "Renderizando…").to_string());
             }
         }
         if let Some(tab) = tab
             && tab.mode != ReadingMode::Normal
         {
-            parts.push(format!("{} pages", tab.mode.label()));
+            let mode_label = i18n::reading_mode_label(tab.mode, lang);
+            parts.push(match lang {
+                Language::En => format!("{mode_label} pages"),
+                Language::PtBr => format!("Páginas: {mode_label}"),
+            });
         }
         if parts.is_empty() {
             return None;

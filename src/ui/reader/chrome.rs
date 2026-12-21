@@ -283,6 +283,7 @@ pub(super) fn kbd(label: impl Into<SharedString>, ink: Rgba) -> Div {
 
 pub(super) fn commands_button(
     theme: Theme,
+    lang: crate::i18n::Language,
     shortcut: String,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
@@ -300,7 +301,7 @@ pub(super) fn commands_button(
         .hover(move |s| s.bg(theme.hover))
         .active(move |s| s.bg(theme.pressed))
         .on_click(click)
-        .child("Commands")
+        .child(crate::i18n::pick(lang, "Commands", "Comandos"))
         .child(kbd(shortcut, theme.muted))
 }
 

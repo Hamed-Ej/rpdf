@@ -117,12 +117,12 @@ impl ReaderView {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(tint)
                         .whitespace_nowrap()
-                        .child(tab.label())
+                        .child(tab.label(self.language))
                 });
             row = row.child(if labels {
                 button
             } else {
-                super::chrome::with_tooltip(button, tab.label(), None, theme)
+                super::chrome::with_tooltip(button, tab.label(self.language), None, theme)
             });
         }
         row.into_any_element()
@@ -432,7 +432,11 @@ impl ReaderView {
                     div()
                         .text_size(px(theme::TEXT_CAPTION))
                         .text_color(theme.muted)
-                        .child("This document has no outline."),
+                        .child(i18n::pick(
+                            self.language,
+                            "This document has no outline.",
+                            "Este documento não possui sumário.",
+                        )),
                 )
                 .into_any_element();
         }
@@ -574,13 +578,21 @@ impl ReaderView {
                     div()
                         .text_size(px(theme::TEXT_CAPTION))
                         .text_color(theme.muted)
-                        .child("No bookmarks yet."),
+                        .child(i18n::pick(
+                            self.language,
+                            "No bookmarks yet.",
+                            "Nenhum favorito ainda.",
+                        )),
                 )
                 .child(
                     div()
                         .text_size(px(theme::TEXT_CAPTION))
                         .text_color(theme.muted)
-                        .child("Press Ctrl+D on a page to bookmark it."),
+                        .child(i18n::pick(
+                            self.language,
+                            "Press Ctrl+D on a page to bookmark it.",
+                            "Pressione Ctrl+D em uma página para favoritá-la.",
+                        )),
                 )
                 .into_any_element();
         }
@@ -638,7 +650,10 @@ impl ReaderView {
                             .text_size(px(theme::TEXT_CAPTION))
                             .font_features(tabular_numerals())
                             .text_color(theme.muted)
-                            .child(format!("Page {page_one_based}")),
+                            .child(match self.language {
+                                Language::En => format!("Page {page_one_based}"),
+                                Language::PtBr => format!("Página {page_one_based}"),
+                            }),
                     )
                     .child(
                         div()
@@ -716,7 +731,11 @@ impl ReaderView {
         if hits_len == 0 {
             self.rail_content = height;
             let message = if self.search.query.is_empty() {
-                "Search the document with Ctrl+F."
+                i18n::pick(
+                    self.language,
+                    "Search the document with Ctrl+F.",
+                    "Pesquise no documento com Ctrl+F.",
+                )
             } else if self.search.tab_id == tab_id.unwrap_or(0)
                 && self.search.scanned.len()
                     >= self
@@ -725,9 +744,9 @@ impl ReaderView {
                         .map(|t| t.doc.page_count())
                         .unwrap_or(0)
             {
-                "No results."
+                i18n::pick(self.language, "No results.", "Sem resultados.")
             } else {
-                "Searching…"
+                i18n::pick(self.language, "Searching…", "Pesquisando…")
             };
             return div()
                 .flex_1()

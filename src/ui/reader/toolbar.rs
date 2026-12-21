@@ -20,6 +20,7 @@ impl ReaderView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let window_w = window.bounds().size.width.as_f32();
+        let lang = self.language;
         let compact = window_w < TOOLBAR_COMPACT_W;
         // Give the expanded search field room for its result controls before
         // allocating spare space symmetrically around the pager.
@@ -62,9 +63,9 @@ impl ReaderView {
                     cx.listener(|this, _, window, cx| this.toggle_rail(&ToggleRail, window, cx)),
                 ),
                 if rail_open {
-                    "Hide sidebar"
+                    i18n::pick(lang, "Hide sidebar", "Ocultar barra lateral")
                 } else {
-                    "Show sidebar"
+                    i18n::pick(lang, "Show sidebar", "Mostrar barra lateral")
                 },
                 Some(self.shortcuts.hint(Shortcut::ToggleRail)),
                 theme,
@@ -84,7 +85,7 @@ impl ReaderView {
                             this.search_open(&SearchOpen, window, cx)
                         }),
                     ),
-                    "Search in document",
+                    i18n::pick(lang, "Search in document", "Pesquisar no documento"),
                     Some(self.shortcuts.hint(Shortcut::SearchOpen)),
                     theme,
                 ));
@@ -117,7 +118,7 @@ impl ReaderView {
                         theme,
                         cx.listener(|this, _, window, cx| this.prev_page(&PrevPage, window, cx)),
                     ),
-                    "Previous page",
+                    i18n::pick(lang, "Previous page", "Página anterior"),
                     Some("Page Up".into()),
                     theme,
                 ))
@@ -143,7 +144,7 @@ impl ReaderView {
                         theme,
                         cx.listener(|this, _, window, cx| this.next_page(&NextPage, window, cx)),
                     ),
-                    "Next page",
+                    i18n::pick(lang, "Next page", "Próxima página"),
                     Some("Page Down".into()),
                     theme,
                 ))
@@ -172,7 +173,7 @@ impl ReaderView {
                             theme,
                             cx.listener(|this, _, window, cx| this.zoom_out(&ZoomOut, window, cx)),
                         ),
-                        "Zoom out",
+                        i18n::pick(lang, "Zoom out", "Diminuir zoom"),
                         Some("Ctrl -".into()),
                         theme,
                     ))
@@ -185,7 +186,7 @@ impl ReaderView {
                             theme,
                             cx.listener(|this, _, window, cx| this.zoom_in(&ZoomIn, window, cx)),
                         ),
-                        "Zoom in",
+                        i18n::pick(lang, "Zoom in", "Aumentar zoom"),
                         Some("Ctrl +".into()),
                         theme,
                     ));
@@ -200,6 +201,7 @@ impl ReaderView {
             if !compact {
                 right = right.child(super::chrome::commands_button(
                     theme,
+                    lang,
                     self.shortcuts.hint(Shortcut::OpenPalette),
                     cx.listener(|this, _, window, cx| this.open_palette(&OpenPalette, window, cx)),
                 ));
@@ -237,6 +239,7 @@ impl ReaderView {
     ) -> AnyElement {
         let open = self.highlight_menu;
         let color = self.highlight_color;
+        let lang = self.language;
         let marker = with_tooltip(
             icon_button(
                 "toggle-highlight",
@@ -257,9 +260,9 @@ impl ReaderView {
                 }),
             ),
             if highlighted {
-                "Remove highlight"
+                i18n::pick(lang, "Remove highlight", "Remover destaque")
             } else {
-                "Highlight selection"
+                i18n::pick(lang, "Highlight selection", "Destacar seleção")
             },
             Some(self.shortcuts.hint(Shortcut::ToggleHighlight)),
             theme,
@@ -311,7 +314,20 @@ impl ReaderView {
             .child(marker)
             .child(with_tooltip(
                 trigger,
-                format!("Highlighter colour: {}", color.label()),
+                match lang {
+                    Language::En => {
+                        format!(
+                            "Highlighter colour: {}",
+                            i18n::highlight_color_label(color, lang)
+                        )
+                    }
+                    Language::PtBr => {
+                        format!(
+                            "Cor do marca-texto: {}",
+                            i18n::highlight_color_label(color, lang)
+                        )
+                    }
+                },
                 None,
                 theme,
             ))
@@ -327,6 +343,7 @@ impl ReaderView {
             MENU_FADE_SECS,
             self.reduce_motion,
         );
+        let lang = self.language;
         let mut menu = super::chrome::popover(theme)
             .absolute()
             .top(px(theme::CONTROL_H + theme::SPACE_2))
@@ -345,7 +362,7 @@ impl ReaderView {
                     .pb(px(theme::SPACE_1))
                     .text_size(px(theme::TEXT_CAPTION))
                     .text_color(theme.muted)
-                    .child("Highlighter colour"),
+                    .child(i18n::pick(lang, "Highlighter colour", "Cor do marca-texto")),
             );
         for color in HighlightColor::ALL {
             let active = color == self.highlight_color;
@@ -376,7 +393,11 @@ impl ReaderView {
                             .border_1()
                             .border_color(theme.hairline),
                     )
-                    .child(div().flex_1().child(color.label()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(i18n::highlight_color_label(color, lang)),
+                    )
                     .child(
                         div()
                             .flex()
@@ -572,6 +593,7 @@ impl ReaderView {
                 .child(div().flex_1().child(label))
         };
 
+        let lang = self.language;
         let fade = fade_in(self.zoom_menu_since, MENU_FADE_SECS, self.reduce_motion);
         let mut menu = super::chrome::popover(theme)
             .absolute()
@@ -619,7 +641,7 @@ impl ReaderView {
             .child(menu_divider(theme))
             .child(item(
                 "zoom-fit-width".to_string(),
-                "Fit width",
+                i18n::pick(lang, "Fit width", "Ajustar à largura"),
                 fit_width,
                 theme,
                 Rc::new(|this, window, cx| {
@@ -628,7 +650,7 @@ impl ReaderView {
             ))
             .child(item(
                 "zoom-fit-page".to_string(),
-                "Fit page",
+                i18n::pick(lang, "Fit page", "Ajustar à página"),
                 fit_page,
                 theme,
                 Rc::new(|this, window, cx| this.set_zoom(ZoomMode::FitPage, 1.0, None, window, cx)),
@@ -636,7 +658,7 @@ impl ReaderView {
             .child(menu_divider(theme))
             .child(item(
                 "zoom-custom".to_string(),
-                "Enter zoom…",
+                i18n::pick(lang, "Enter zoom…", "Definir zoom…"),
                 false,
                 theme,
                 Rc::new(move |this, window, cx| {
@@ -668,7 +690,7 @@ impl ReaderView {
                 }),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-            "More actions",
+            i18n::pick(self.language, "More actions", "Mais ações"),
             None,
             theme,
         );
@@ -735,6 +757,7 @@ impl ReaderView {
                 })
         };
 
+        let lang = self.language;
         let fade = fade_in(self.overflow_since, MENU_FADE_SECS, self.reduce_motion);
         let mut menu = super::chrome::popover(theme)
             .absolute()
@@ -745,7 +768,7 @@ impl ReaderView {
             .w(px(242.0))
             .child(item(
                 "more-commands",
-                "Commands…",
+                i18n::pick(lang, "Commands…", "Comandos…"),
                 Some(self.shortcuts.hint(Shortcut::OpenPalette)),
                 false,
                 theme,
@@ -763,11 +786,11 @@ impl ReaderView {
                     .pb(px(theme::SPACE_1))
                     .text_size(px(theme::TEXT_CAPTION))
                     .text_color(theme.muted)
-                    .child("Page theme"),
+                    .child(i18n::pick(lang, "Page theme", "Tema da página")),
             );
         for candidate in ReadingMode::ALL {
             let selected = candidate == mode;
-            let label = candidate.label();
+            let label = i18n::reading_mode_label(candidate, lang);
             menu = menu.child(item(
                 match candidate {
                     ReadingMode::Normal => "mode-normal",
@@ -786,7 +809,7 @@ impl ReaderView {
             .child(menu_divider(theme))
             .child(item(
                 "more-fit-width",
-                "Fit width",
+                i18n::pick(lang, "Fit width", "Ajustar à largura"),
                 Some("Ctrl 0".into()),
                 false,
                 theme,
@@ -794,7 +817,7 @@ impl ReaderView {
             ))
             .child(item(
                 "more-fit-page",
-                "Fit page",
+                i18n::pick(lang, "Fit page", "Ajustar à página"),
                 None,
                 false,
                 theme,
@@ -802,7 +825,7 @@ impl ReaderView {
             ))
             .child(item(
                 "more-copy-page-text",
-                "Copy page text",
+                i18n::pick(lang, "Copy page text", "Copiar texto da página"),
                 None,
                 false,
                 theme,
@@ -811,9 +834,9 @@ impl ReaderView {
             .child(item(
                 "more-bookmark",
                 if bookmarked {
-                    "Remove bookmark"
+                    i18n::pick(lang, "Remove bookmark", "Remover favorito")
                 } else {
-                    "Bookmark this page"
+                    i18n::pick(lang, "Bookmark this page", "Favoritar esta página")
                 },
                 Some(self.shortcuts.hint(Shortcut::ToggleBookmark)),
                 false,
@@ -823,9 +846,9 @@ impl ReaderView {
             .child(item(
                 "more-highlight",
                 if highlighted {
-                    "Remove highlight"
+                    i18n::pick(lang, "Remove highlight", "Remover destaque")
                 } else {
-                    "Highlight selection"
+                    i18n::pick(lang, "Highlight selection", "Destacar seleção")
                 },
                 Some(self.shortcuts.hint(Shortcut::ToggleHighlight)),
                 false,
@@ -835,7 +858,7 @@ impl ReaderView {
             .child(menu_divider(theme))
             .child(item(
                 "more-focus",
-                "Focus mode",
+                i18n::pick(lang, "Focus mode", "Modo foco"),
                 Some(self.shortcuts.hint(Shortcut::ToggleFocusMode)),
                 false,
                 theme,
@@ -843,7 +866,7 @@ impl ReaderView {
             ))
             .child(item(
                 "more-fullscreen",
-                "Fullscreen",
+                i18n::pick(lang, "Fullscreen", "Tela cheia"),
                 Some(self.shortcuts.hint(Shortcut::ToggleFullscreen)),
                 false,
                 theme,
@@ -851,7 +874,7 @@ impl ReaderView {
             ))
             .child(item(
                 "more-open",
-                "Open PDF…",
+                i18n::pick(lang, "Open PDF…", "Abrir PDF…"),
                 Some(self.shortcuts.hint(Shortcut::OpenDocument)),
                 false,
                 theme,
@@ -859,7 +882,7 @@ impl ReaderView {
             ))
             .child(item(
                 "more-close-tab",
-                "Close tab",
+                i18n::pick(lang, "Close tab", "Fechar aba"),
                 Some(self.shortcuts.hint(Shortcut::CloseTab)),
                 false,
                 theme,
@@ -868,7 +891,7 @@ impl ReaderView {
             .child(menu_divider(theme))
             .child(item(
                 "more-settings",
-                "Settings…",
+                i18n::pick(lang, "Settings…", "Configurações…"),
                 None,
                 false,
                 theme,
