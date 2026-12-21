@@ -74,6 +74,7 @@ impl ReaderView {
         if self.search.open {
             tabs.push(SidebarTab::Search);
         }
+        let labels = self.rail_effective_width() >= 266.0 && !self.search.open;
         let mut row = div()
             .flex()
             .items_center()
@@ -97,43 +98,32 @@ impl ReaderView {
                 SidebarTab::Bookmarks => "sidebar-tab-bookmarks",
                 SidebarTab::Search => "sidebar-tab-search",
             };
-            let tint = if active { theme.accent_text } else { theme.ink };
-            row = row.child(
-                div()
-                    .id(id)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.0))
-                    .h(px(theme::SIDEBAR_TILE_H))
-                    .flex_auto()
-                    .min_w(px(0.0))
-                    .rounded(px(theme::RADIUS_PANEL))
-                    .when(active, |this| this.bg(theme.accent_dim))
-                    .when(!active, |this| {
-                        this.hover(move |style| style.bg(theme.hover))
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_sidebar_tab(tab, cx);
-                        window.focus(&this.rail_focus, cx);
-                    }))
-                    .child(
-                        div()
-                            .opacity(if active { 1.0 } else { 0.72 })
-                            .child(Icon::element(icon, 18.0, tint)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(theme::TEXT_SIDEBAR))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.ink)
-                            .whitespace_nowrap()
-                            .opacity(if active { 1.0 } else { 0.78 })
-                            .child(tab.label()),
-                    ),
-            );
+            let tint = if active {
+                theme.accent_text
+            } else {
+                theme.muted
+            };
+            let button = super::chrome::segment(id, active, theme)
+                .gap(px(4.0))
+                .h(px(theme::SIDEBAR_TILE_H))
+                .flex_auto()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_sidebar_tab(tab, cx);
+                    window.focus(&this.rail_focus, cx);
+                }))
+                .child(Icon::element(icon, 15.0, tint))
+                .when(labels, |d| {
+                    d.text_size(px(theme::TEXT_SIDEBAR))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tint)
+                        .whitespace_nowrap()
+                        .child(tab.label())
+                });
+            row = row.child(if labels {
+                button
+            } else {
+                super::chrome::with_tooltip(button, tab.label(), None, theme)
+            });
         }
         row.into_any_element()
     }
@@ -141,7 +131,7 @@ impl ReaderView {
     /// Thin invisible strip centred on the sidebar's right edge that drags its
     /// width. It lives in the body overlay above both the sidebar and canvas so
     /// the full strip is grabbable on either side of the divider.
-    pub(super) fn resize_handle(&self, _theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn resize_handle(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let left = self.rail_effective_width() - RESIZE_HANDLE_W * 0.5;
         div()
             .id("sidebar-resize")
@@ -150,6 +140,7 @@ impl ReaderView {
             .left(px(left))
             .bottom_0()
             .w(px(RESIZE_HANDLE_W))
+            .hover(move |style| style.bg(theme.accent_soft))
             .cursor(CursorStyle::ResizeLeftRight)
             .on_mouse_down(
                 MouseButton::Left,
@@ -353,7 +344,8 @@ impl ReaderView {
                                             .px(px(8.0))
                                             .rounded_full()
                                             .when(is_current, |this| {
-                                                this.bg(theme.accent).text_color(theme.accent_ink)
+                                                this.bg(theme.accent_dim)
+                                                    .text_color(theme.accent_text)
                                             })
                                             .when(!is_current, |this| {
                                                 this.bg(theme.surface).text_color(theme.muted)

@@ -228,8 +228,16 @@ impl ReaderView {
 
         // Sidebar resize drag. The root handler owns the motion, so the drag
         // keeps working after the pointer leaves the narrow edge strip.
-        if self.resizing_rail.is_some() {
+        if let Some((grab_x, start_width)) = self.resizing_rail {
             if event.pressed_button == Some(MouseButton::Left) {
+                // Give the minimum width a little travel before snapping closed.
+                if self.rail_open && start_width + x - grab_x < RAIL_MIN_W - 24.0 {
+                    self.resizing_rail = None;
+                    self.hover_cursor = CursorStyle::Arrow;
+                    self.rail_width = start_width;
+                    self.toggle_rail(&ToggleRail, window, cx);
+                    return;
+                }
                 self.resize_rail_to(x, cx);
                 if self.hover_cursor != CursorStyle::ResizeLeftRight {
                     self.hover_cursor = CursorStyle::ResizeLeftRight;
@@ -247,14 +255,9 @@ impl ReaderView {
         // chrome or the sidebar never map into the scrolled document.
         if !self.selecting {
             let rail_w = self.rail_effective_width();
-            let status_h = if self.fullscreen || self.focus_mode {
-                0.0
-            } else {
-                theme::STATUSBAR_H
-            };
             let window_size = window.bounds().size;
             let over_chrome =
-                x < rail_w || y < self.chrome_top() || y >= window_size.height.as_f32() - status_h;
+                x < rail_w || y < self.chrome_top() || y >= window_size.height.as_f32();
             let (link, cursor) = if over_chrome {
                 (None, CursorStyle::Arrow)
             } else if let Some((page, px, py)) = self.page_point_at(x, y) {
@@ -333,6 +336,7 @@ impl ReaderView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.palette = None;
         let files: Vec<PathBuf> = paths
             .paths()
             .iter()

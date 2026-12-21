@@ -25,9 +25,8 @@ impl ReaderView {
                             .justify_center()
                             .size(px(44.0))
                             .rounded(px(12.0))
-                            .bg(theme.accent)
-                            .shadow_lg()
-                            .child(Icon::element(Icon::Book, 22.0, theme.accent_ink)),
+                            .bg(theme.surface_raised)
+                            .child(Icon::element(Icon::Book, 23.0, theme.ink)),
                     )
                     .child(
                         div()
@@ -38,22 +37,9 @@ impl ReaderView {
                     )
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(theme::SPACE_1))
-                            .child(
-                                div()
-                                    .text_size(px(theme::TEXT_LABEL))
-                                    .text_color(theme.muted)
-                                    .child("A quiet place to read PDFs."),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(theme::TEXT_CAPTION))
-                                    .text_color(theme.muted)
-                                    .child("Drop a PDF here, or open one from disk."),
-                            ),
+                            .text_size(px(theme::TEXT_LABEL))
+                            .text_color(theme.muted)
+                            .child("Drop a PDF here to start reading."),
                     ),
             )
             .child(
@@ -75,18 +61,16 @@ impl ReaderView {
                     .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx)))
                     .child(Icon::element(Icon::FolderOpen, 13.0, theme.accent_ink))
                     .child("Open a PDF")
-                    .child(
-                        div()
-                            .rounded(px(5.0))
-                            .bg(theme.accent_soft)
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .text_size(px(theme::TEXT_CAPTION))
-                            .text_color(theme.accent_ink)
-                            .opacity(0.8)
-                            .child("Ctrl O"),
-                    ),
+                    .child(super::chrome::kbd(
+                        self.shortcuts.hint(Shortcut::OpenDocument),
+                        theme.accent_ink,
+                    )),
             )
+            .child(super::chrome::commands_button(
+                theme,
+                self.shortcuts.hint(Shortcut::OpenPalette),
+                cx.listener(|this, _, window, cx| this.open_palette(&OpenPalette, window, cx)),
+            ))
             .child(
                 div()
                     .id("empty-settings")
@@ -103,11 +87,37 @@ impl ReaderView {
             .into_any_element()
     }
 
-    /// One selectable theme row in the settings dialog: radio dot, name and
-    /// canvas/accent swatches previewing the candidate palette.
+    pub(super) fn apply_themes(
+        &mut self,
+        next: theme::ThemePreferences,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let appearance = window.appearance();
+        let old = self.themes.current(appearance);
+        let new = next.current(appearance);
+        if old != new && !self.reduce_motion {
+            let from = match self.theme_anim {
+                Some(anim) => anim.from.blended(
+                    anim.to,
+                    ease_out_cubic(anim.started.elapsed().as_secs_f32() / THEME_ANIM_SECS),
+                ),
+                None => Theme::resolve(old),
+            };
+            self.theme_anim = Some(ThemeAnim {
+                from,
+                to: Theme::resolve(new),
+                started: Instant::now(),
+            });
+        }
+        self.themes = next;
+        self.persist_state();
+        cx.notify();
+    }
+
     fn theme_choice(&self, kind: ThemeKind, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let active = self.theme_kind == kind;
-        let preview = Theme::resolve(kind, cx.window_appearance());
+        let active = self.themes.dark == kind || self.themes.light == kind;
+        let preview = Theme::resolve(kind);
         div()
             .id(format!("theme-choice-{}", kind.slug()))
             .flex()
@@ -124,25 +134,16 @@ impl ReaderView {
             .when(active, |this| this.bg(theme.accent_soft))
             .hover(move |style| style.bg(theme.hover))
             .on_click(cx.listener(move |this, _, window, cx| {
-                if this.theme_kind != kind {
-                    let appearance = window.appearance();
-                    // Start from whatever is on screen now, even mid-fade.
-                    let from = match this.theme_anim {
-                        Some(anim) => anim.from.blended(
-                            anim.to,
-                            ease_out_cubic(anim.started.elapsed().as_secs_f32() / THEME_ANIM_SECS),
-                        ),
-                        None => Theme::resolve(this.theme_kind, appearance),
+                let mut next = this.themes;
+                next.select(kind);
+                if next.mode != theme::Appearance::System {
+                    next.mode = if kind.is_dark() {
+                        theme::Appearance::Dark
+                    } else {
+                        theme::Appearance::Light
                     };
-                    this.theme_anim = Some(ThemeAnim {
-                        from,
-                        to: Theme::resolve(kind, appearance),
-                        started: Instant::now(),
-                    });
                 }
-                this.theme_kind = kind;
-                this.persist_state();
-                cx.notify();
+                this.apply_themes(next, window, cx);
             }))
             .child(
                 div()
@@ -181,18 +182,47 @@ impl ReaderView {
     }
 
     pub(super) fn settings_dialog(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(editor) = &self.shortcut_editor {
+            return self.shortcut_dialog(editor, theme, cx);
+        }
         if !self.settings_open {
             return div().into_any_element();
         }
         let fade = fade_in(self.settings_since, DIALOG_FADE_SECS, self.reduce_motion);
-        let mut families = div().flex().flex_col().gap(px(4.0));
-        for (dark, light) in [
-            (ThemeKind::CatppuccinMocha, ThemeKind::CatppuccinLatte),
-            (ThemeKind::NordDark, ThemeKind::NordLight),
-            (ThemeKind::GruvboxDark, ThemeKind::GruvboxLight),
-            (ThemeKind::SolarizedDark, ThemeKind::SolarizedLight),
-            (ThemeKind::TokyoNight, ThemeKind::TokyoDay),
+        use theme::Appearance;
+        let mut modes = div()
+            .flex()
+            .gap(px(4.0))
+            .bg(theme.surface)
+            .rounded(px(theme::RADIUS_CONTROL))
+            .p(px(3.0));
+        for (mode, label) in [
+            (Appearance::System, "System"),
+            (Appearance::Dark, "Dark"),
+            (Appearance::Light, "Light"),
         ] {
+            let active = self.themes.mode == mode;
+            modes = modes.child(
+                super::chrome::segment(label, active, theme)
+                    .flex_1()
+                    .h(px(28.0))
+                    .text_size(px(theme::TEXT_LABEL))
+                    .text_color(if active { theme.accent_text } else { theme.ink })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.apply_themes(
+                            theme::ThemePreferences {
+                                mode,
+                                ..this.themes
+                            },
+                            window,
+                            cx,
+                        );
+                    }))
+                    .child(label),
+            );
+        }
+        let mut families = div().flex().flex_col().gap(px(4.0));
+        for (dark, light) in ThemeKind::PAIRS {
             families = families.child(
                 div()
                     .flex()
@@ -242,6 +272,12 @@ impl ReaderView {
                                     .text_color(theme.ink)
                                     .child("Settings"),
                             )
+                            .child(text_button(
+                                "settings-shortcuts",
+                                "Shortcuts",
+                                theme,
+                                cx.listener(|this, _, window, cx| this.edit_shortcuts(window, cx)),
+                            ))
                             .child(
                                 div()
                                     .id("settings-close-x")
@@ -265,37 +301,15 @@ impl ReaderView {
                                     )),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_size(px(theme::TEXT_CAPTION))
-                            .text_color(theme.muted)
-                            .child("App theme"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .child(self.theme_choice(ThemeKind::System, theme, cx)),
-                    )
+                    .child(modes)
                     .child(
                         div()
                             .flex()
                             .gap(px(theme::SPACE_2))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .px(px(theme::SPACE_2))
-                                    .text_size(px(theme::TEXT_CAPTION))
-                                    .text_color(theme.muted)
-                                    .child("Dark"),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .px(px(theme::SPACE_2))
-                                    .text_size(px(theme::TEXT_CAPTION))
-                                    .text_color(theme.muted)
-                                    .child("Light"),
-                            ),
+                            .text_size(px(theme::TEXT_LABEL))
+                            .text_color(theme.muted)
+                            .child(div().flex_1().pl(px(theme::SPACE_2)).child("Dark theme"))
+                            .child(div().flex_1().pl(px(theme::SPACE_2)).child("Light theme")),
                     )
                     .child(families)
                     .child(
@@ -334,15 +348,7 @@ impl ReaderView {
                                     ))
                                 },
                             ),
-                    )
-                    .child(div().flex().justify_end().child(
-                        text_button("settings-close", "Close", theme, |_, _, _| {}).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.settings_open = false;
-                                cx.notify();
-                            }),
-                        ),
-                    )),
+                    ),
             )
             .into_any_element()
     }

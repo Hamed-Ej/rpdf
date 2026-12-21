@@ -31,19 +31,17 @@ pub const SPACE_5: f32 = 20.0;
 pub const SPACE_6: f32 = 24.0;
 
 /// Window title bar (identity, document tabs, window controls).
-pub const TITLEBAR_H: f32 = 40.0;
+pub const TITLEBAR_H: f32 = 38.0;
 /// Main toolbar, directly below the title bar.
-pub const TOOLBAR_H: f32 = 52.0;
-/// Bottom status bar.
-pub const STATUSBAR_H: f32 = 36.0;
+pub const TOOLBAR_H: f32 = 40.0;
 /// Height of every toolbar control.
-pub const CONTROL_H: f32 = 34.0;
+pub const CONTROL_H: f32 = 30.0;
 /// Width of an icon-only toolbar control (slightly wider than tall).
-pub const CONTROL_W: f32 = 38.0;
+pub const CONTROL_W: f32 = 34.0;
 /// Height of a document tab chip.
-pub const TAB_H: f32 = 28.0;
-/// Size of a sidebar mode tile (icon + label).
-pub const SIDEBAR_TILE_H: f32 = 52.0;
+pub const TAB_H: f32 = 26.0;
+/// Height of a sidebar mode button.
+pub const SIDEBAR_TILE_H: f32 = 34.0;
 /// Width of a sidebar thumbnail at the default sidebar width.
 pub const THUMB_W: f32 = 132.0;
 /// Height of the page-number badge below each thumbnail.
@@ -53,17 +51,17 @@ pub const SIDEBAR_MIN_W: f32 = 196.0;
 pub const SIDEBAR_MAX_W: f32 = 340.0;
 pub const SIDEBAR_DEFAULT_W: f32 = 280.0;
 /// Icon size inside toolbar controls.
-pub const ICON_SIZE: f32 = 19.0;
+pub const ICON_SIZE: f32 = 17.0;
 /// Icon size in the title bar (app mark, window controls, tab close).
 pub const ICON_SIZE_SMALL: f32 = 12.0;
 /// Corner radius for buttons and inputs.
-pub const RADIUS_CONTROL: f32 = 9.0;
+pub const RADIUS_CONTROL: f32 = 6.0;
 /// Corner radius for menus and popovers.
-pub const RADIUS_PANEL: f32 = 10.0;
+pub const RADIUS_PANEL: f32 = 8.0;
 /// Corner radius of a rendered PDF page card.
-pub const RADIUS_PAGE: f32 = 4.0;
+pub const RADIUS_PAGE: f32 = 3.0;
 
-/// A warm orange-on-black palette with a single orange accent.
+/// Semantic colors for the reader and its controls.
 ///
 /// Surfaces are opaque and layered (canvas → titlebar/toolbar/sidebar →
 /// secondary surface) so the frame reads as solid application chrome rather
@@ -79,7 +77,7 @@ pub struct Theme {
     pub toolbar: Rgba,
     /// Sidebar surface.
     pub sidebar: Rgba,
-    /// Bottom status bar surface.
+    /// Floating status surface.
     pub statusbar: Rgba,
     /// Secondary surface: search field, raised buttons, inactive badges.
     pub surface: Rgba,
@@ -129,14 +127,111 @@ pub struct Theme {
     pub caption_close_hover: Rgba,
 }
 
-/// The user-selectable application theme, persisted in `state.json`.
-/// `System` follows the OS light/dark appearance with the built-in
-/// palettes; the rest pin a named community palette in a fixed variant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum ThemeKind {
+pub enum Appearance {
     #[default]
     System,
+    Dark,
+    Light,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredTheme")]
+pub struct ThemePreferences {
+    pub mode: Appearance,
+    pub dark: ThemeKind,
+    pub light: ThemeKind,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredTheme {
+    Pair {
+        mode: Appearance,
+        dark: ThemeKind,
+        light: ThemeKind,
+    },
+    Legacy(ThemeKind),
+    System(LegacySystem),
+}
+
+#[derive(Deserialize)]
+enum LegacySystem {
+    #[serde(rename = "system")]
+    System,
+}
+
+impl Default for ThemePreferences {
+    fn default() -> Self {
+        Self {
+            mode: Appearance::System,
+            dark: ThemeKind::Graphite,
+            light: ThemeKind::Zinc,
+        }
+    }
+}
+
+impl From<StoredTheme> for ThemePreferences {
+    fn from(stored: StoredTheme) -> Self {
+        let mut prefs = Self::default();
+        match stored {
+            StoredTheme::Pair { mode, dark, light } => {
+                prefs.mode = mode;
+                if dark.is_dark() {
+                    prefs.dark = dark;
+                }
+                if !light.is_dark() {
+                    prefs.light = light;
+                }
+            }
+            StoredTheme::Legacy(kind) => {
+                prefs.mode = if kind.is_dark() {
+                    Appearance::Dark
+                } else {
+                    Appearance::Light
+                };
+                prefs.select(kind);
+            }
+            StoredTheme::System(_) => {}
+        }
+        prefs
+    }
+}
+
+impl ThemePreferences {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn select(&mut self, kind: ThemeKind) {
+        if kind.is_dark() {
+            self.dark = kind;
+        } else {
+            self.light = kind;
+        }
+    }
+
+    pub fn current(self, appearance: WindowAppearance) -> ThemeKind {
+        let dark = match self.mode {
+            Appearance::System => matches!(
+                appearance,
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
+            Appearance::Dark => true,
+            Appearance::Light => false,
+        };
+        if dark { self.dark } else { self.light }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemeKind {
+    Graphite,
+    Zinc,
+    EmberDark,
+    EmberLight,
     CatppuccinMocha,
     CatppuccinLatte,
     NordDark,
@@ -150,13 +245,35 @@ pub enum ThemeKind {
 }
 
 impl ThemeKind {
-    pub fn is_system(&self) -> bool {
-        *self == Self::System
+    pub const PAIRS: [(Self, Self); 7] = [
+        (ThemeKind::Graphite, ThemeKind::Zinc),
+        (ThemeKind::EmberDark, ThemeKind::EmberLight),
+        (ThemeKind::CatppuccinMocha, ThemeKind::CatppuccinLatte),
+        (ThemeKind::NordDark, ThemeKind::NordLight),
+        (ThemeKind::GruvboxDark, ThemeKind::GruvboxLight),
+        (ThemeKind::SolarizedDark, ThemeKind::SolarizedLight),
+        (ThemeKind::TokyoNight, ThemeKind::TokyoDay),
+    ];
+
+    pub fn is_dark(self) -> bool {
+        matches!(
+            self,
+            Self::Graphite
+                | Self::EmberDark
+                | Self::CatppuccinMocha
+                | Self::NordDark
+                | Self::GruvboxDark
+                | Self::SolarizedDark
+                | Self::TokyoNight
+        )
     }
 
     pub fn label(&self) -> &'static str {
         match self {
-            Self::System => "System",
+            Self::Graphite => "Graphite",
+            Self::Zinc => "Zinc",
+            Self::EmberDark => "Ember Dark",
+            Self::EmberLight => "Ember Light",
             Self::CatppuccinMocha => "Catppuccin Mocha",
             Self::CatppuccinLatte => "Catppuccin Latte",
             Self::NordDark => "Nord Dark",
@@ -173,7 +290,10 @@ impl ThemeKind {
     /// Stable identifier used for element ids in the settings dialog.
     pub fn slug(&self) -> &'static str {
         match self {
-            Self::System => "system",
+            Self::Graphite => "graphite",
+            Self::Zinc => "zinc",
+            Self::EmberDark => "ember-dark",
+            Self::EmberLight => "ember-light",
             Self::CatppuccinMocha => "catppuccin-mocha",
             Self::CatppuccinLatte => "catppuccin-latte",
             Self::NordDark => "nord-dark",
@@ -189,14 +309,51 @@ impl ThemeKind {
 }
 
 impl Theme {
-    pub fn for_appearance(appearance: WindowAppearance) -> Self {
-        match appearance {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
-            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
-        }
-    }
-
     pub fn light() -> Self {
+        Self::from_palette(Palette {
+            dark: false,
+            canvas: rgb(0xe9eaed),
+            titlebar: rgb(0xf7f7f8),
+            toolbar: rgb(0xffffff),
+            sidebar: rgb(0xf6f6f7),
+            statusbar: rgb(0xfafafa),
+            surface: rgb(0xf1f1f3),
+            surface_raised: rgb(0xe4e5e9),
+            hairline: rgb(0xd8d9de),
+            ink: rgb(0x202126),
+            muted: rgb(0x585960),
+            accent: rgb(0x315bbb),
+            accent_text: rgb(0x234995),
+            accent_dim: rgb(0xdce6ff),
+            accent_ink: rgb(0xffffff),
+            danger: rgb(0xb42333),
+            paper: rgb(0xffffff),
+            skeleton: rgb(0xdcdde2),
+        })
+    }
+    pub fn dark() -> Self {
+        Self::from_palette(Palette {
+            dark: true,
+            canvas: rgb(0x101113),
+            titlebar: rgb(0x191a1d),
+            toolbar: rgb(0x1e1f23),
+            sidebar: rgb(0x191a1d),
+            statusbar: rgb(0x191a1d),
+            surface: rgb(0x26272c),
+            surface_raised: rgb(0x303137),
+            hairline: rgb(0x35363c),
+            ink: rgb(0xf0f0f2),
+            muted: rgb(0xb0b1ba),
+            accent: rgb(0x91b4ff),
+            accent_text: rgb(0xb4ccff),
+            accent_dim: rgb(0x263958),
+            accent_ink: rgb(0x101a2d),
+            danger: rgb(0xff898a),
+            paper: rgb(0xffffff),
+            skeleton: rgb(0x303137),
+        })
+    }
+    fn ember_light() -> Self {
         Self {
             canvas: rgb(0xf4f0eb),
             titlebar: rgb(0xfbf9f6),
@@ -209,9 +366,9 @@ impl Theme {
             pressed: rgba(0x1c120a1f),
             hairline: rgb(0xe4dad0),
             ink: rgb(0x1f1812),
-            muted: rgb(0x7f7165),
+            muted: rgb(0x706359),
             accent: rgb(0xf26b12),
-            accent_text: rgb(0xc2410c),
+            accent_text: rgb(0xba3e0c),
             accent_dim: rgb(0xfce4d2),
             accent_ink: rgb(0x1a0d02),
             accent_soft: rgba(0xf26b1233),
@@ -229,7 +386,7 @@ impl Theme {
         }
     }
 
-    pub fn dark() -> Self {
+    fn ember_dark() -> Self {
         Self {
             canvas: rgb(0x0d0b09),
             titlebar: rgb(0x110f0d),
@@ -307,11 +464,12 @@ fn with_alpha(color: Rgba, a: f32) -> Rgba {
 }
 
 impl Theme {
-    /// Resolve a user-selected theme kind, falling back to the OS
-    /// appearance for [`ThemeKind::System`].
-    pub fn resolve(kind: ThemeKind, appearance: WindowAppearance) -> Self {
+    pub fn resolve(kind: ThemeKind) -> Self {
         match kind {
-            ThemeKind::System => Self::for_appearance(appearance),
+            ThemeKind::Graphite => Self::dark(),
+            ThemeKind::Zinc => Self::light(),
+            ThemeKind::EmberDark => Self::ember_dark(),
+            ThemeKind::EmberLight => Self::ember_light(),
             ThemeKind::CatppuccinMocha => Self::from_palette(Palette {
                 dark: true,
                 canvas: rgb(0x11111b),
@@ -323,7 +481,7 @@ impl Theme {
                 surface_raised: rgb(0x45475a),
                 hairline: rgb(0x3b3e4f),
                 ink: rgb(0xcdd6f4),
-                muted: rgb(0xa6adc8),
+                muted: rgb(0xb0b6ce),
                 accent: rgb(0xcba6f7),
                 accent_text: rgb(0xcba6f7),
                 accent_dim: rgb(0x3d3159),
@@ -342,10 +500,10 @@ impl Theme {
                 surface: rgb(0xccd0da),
                 surface_raised: rgb(0xbcc0cc),
                 hairline: rgb(0xbcc0cc),
-                ink: rgb(0x4c4f69),
-                muted: rgb(0x8c8fa1),
+                ink: rgb(0x4a4d67),
+                muted: rgb(0x4c4d57),
                 accent: rgb(0x8839ef),
-                accent_text: rgb(0x8839ef),
+                accent_text: rgb(0x7c34d9),
                 accent_dim: rgb(0xe2d5fc),
                 accent_ink: rgb(0xeff1f5),
                 danger: rgb(0xd20f39),
@@ -363,9 +521,9 @@ impl Theme {
                 surface_raised: rgb(0x4c566a),
                 hairline: rgb(0x556176),
                 ink: rgb(0xd8dee9),
-                muted: rgb(0xa7aebe),
+                muted: rgb(0xc7cbd5),
                 accent: rgb(0x88c0d0),
-                accent_text: rgb(0x9cc9d8),
+                accent_text: rgb(0xa1ccda),
                 accent_dim: rgb(0x3d5563),
                 accent_ink: rgb(0x2e3440),
                 danger: rgb(0xbf616a),
@@ -383,9 +541,9 @@ impl Theme {
                 surface_raised: rgb(0xbcc7d8),
                 hairline: rgb(0xaebacd),
                 ink: rgb(0x2e3440),
-                muted: rgb(0x6d7789),
+                muted: rgb(0x4c5360),
                 accent: rgb(0x5e81ac),
-                accent_text: rgb(0x5e81ac),
+                accent_text: rgb(0x496586),
                 accent_dim: rgb(0xd5e2ef),
                 accent_ink: rgb(0xeceff4),
                 danger: rgb(0xbf616a),
@@ -403,9 +561,9 @@ impl Theme {
                 surface_raised: rgb(0x665c54),
                 hairline: rgb(0x5b534c),
                 ink: rgb(0xebdbb2),
-                muted: rgb(0xa89984),
+                muted: rgb(0xddd7cf),
                 accent: rgb(0xfe8019),
-                accent_text: rgb(0xfc9822),
+                accent_text: rgb(0xfca845),
                 accent_dim: rgb(0x684224),
                 accent_ink: rgb(0x282828),
                 danger: rgb(0xfb4934),
@@ -423,9 +581,9 @@ impl Theme {
                 surface_raised: rgb(0xd3bd8d),
                 hairline: rgb(0xc9b183),
                 ink: rgb(0x3c3836),
-                muted: rgb(0x7c6f64),
+                muted: rgb(0x544b44),
                 accent: rgb(0xaf3a03),
-                accent_text: rgb(0xaf3a03),
+                accent_text: rgb(0xac3903),
                 accent_dim: rgb(0xf0d8ae),
                 accent_ink: rgb(0xfbf1c7),
                 danger: rgb(0x9d0006),
@@ -442,8 +600,8 @@ impl Theme {
                 surface: rgb(0x0d4457),
                 surface_raised: rgb(0x12566d),
                 hairline: rgb(0x146075),
-                ink: rgb(0x93a1a1),
-                muted: rgb(0x657b83),
+                ink: rgb(0xbac3c3),
+                muted: rgb(0xbac4c7),
                 accent: rgb(0x268bd2),
                 accent_text: rgb(0x5ca8df),
                 accent_dim: rgb(0x0d3a52),
@@ -463,9 +621,9 @@ impl Theme {
                 surface_raised: rgb(0xe2d9bd),
                 hairline: rgb(0xd8cfae),
                 ink: rgb(0x4a6068),
-                muted: rgb(0x839496),
+                muted: rgb(0x556062),
                 accent: rgb(0x268bd2),
-                accent_text: rgb(0x1e74b5),
+                accent_text: rgb(0x1b67a1),
                 accent_dim: rgb(0xcfe4f3),
                 accent_ink: rgb(0xfdf6e3),
                 danger: rgb(0xdc322f),
@@ -483,7 +641,7 @@ impl Theme {
                 surface_raised: rgb(0x3b4261),
                 hairline: rgb(0x343b58),
                 ink: rgb(0xc0caf5),
-                muted: rgb(0x828bb0),
+                muted: rgb(0xaab0c9),
                 accent: rgb(0x7aa2f7),
                 accent_text: rgb(0x93aefa),
                 accent_dim: rgb(0x2c3a63),
@@ -502,10 +660,10 @@ impl Theme {
                 surface: rgb(0xc9cedd),
                 surface_raised: rgb(0xb3bbd2),
                 hairline: rgb(0xa5aeca),
-                ink: rgb(0x3760bf),
-                muted: rgb(0x6a78a8),
+                ink: rgb(0x29488f),
+                muted: rgb(0x424a68),
                 accent: rgb(0x2e7de9),
-                accent_text: rgb(0x2e7de9),
+                accent_text: rgb(0x2360b3),
                 accent_dim: rgb(0xd2e0f9),
                 accent_ink: rgb(0xffffff),
                 danger: rgb(0xf52a65),
@@ -637,5 +795,69 @@ pub fn highlight_swatch(color: HighlightColor) -> Rgba {
         HighlightColor::Pink => rgb(0xf472b6),
         HighlightColor::Purple => rgb(0xa78bfa),
         HighlightColor::Orange => rgb(0xfb923c),
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn system_switches_between_saved_palettes() {
+        let mut prefs: ThemePreferences = serde_json::from_str(r#""system""#).unwrap();
+        assert!(prefs.is_default());
+        prefs.select(ThemeKind::EmberDark);
+        prefs.select(ThemeKind::NordLight);
+        let json = serde_json::to_string(&prefs).unwrap();
+        let mut saved: ThemePreferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            saved.current(WindowAppearance::VibrantDark),
+            ThemeKind::EmberDark
+        );
+        assert_eq!(saved.current(WindowAppearance::Light), ThemeKind::NordLight);
+        saved.mode = Appearance::Dark;
+        assert_eq!(saved.current(WindowAppearance::Light), ThemeKind::EmberDark);
+        saved.mode = Appearance::Light;
+        assert_eq!(saved.current(WindowAppearance::Dark), ThemeKind::NordLight);
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::{Rgba, Theme, ThemeKind};
+    fn luminance(color: Rgba) -> f32 {
+        let linear = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    }
+    #[test]
+    fn reader_text_contrast() {
+        for (dark, light) in ThemeKind::PAIRS {
+            for kind in [dark, light] {
+                let t = Theme::resolve(kind);
+                let check = |fg, bg| {
+                    let a = luminance(fg) + 0.05;
+                    let b = luminance(bg) + 0.05;
+                    assert!(a.max(b) / a.min(b) >= 4.5, "{kind:?}: {fg:?} on {bg:?}");
+                };
+                for bg in [
+                    t.sidebar,
+                    t.toolbar,
+                    t.titlebar,
+                    t.surface,
+                    t.surface_raised,
+                    t.canvas,
+                ] {
+                    check(t.ink, bg);
+                    check(t.muted, bg);
+                }
+                check(t.accent_text, t.accent_dim);
+            }
+        }
     }
 }

@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::document::ReadingMode;
-use crate::theme::ThemeKind;
+use crate::theme::ThemePreferences;
 
 /// How the saved zoom value should be interpreted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,8 +181,10 @@ pub struct SavedState {
     #[serde(default, skip_serializing_if = "HighlightColor::is_yellow")]
     pub highlight_color: HighlightColor,
     /// App theme selection; omitted for the OS-following System default.
-    #[serde(default, skip_serializing_if = "ThemeKind::is_system")]
-    pub theme: ThemeKind,
+    #[serde(default, skip_serializing_if = "ThemePreferences::is_default")]
+    pub theme: ThemePreferences,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shortcuts: std::collections::BTreeMap<String, String>,
 }
 
 fn is_pages_mode(mode: &SidebarMode) -> bool {
@@ -204,7 +206,8 @@ impl Default for SavedState {
             bookmarks: Vec::new(),
             highlights: Vec::new(),
             highlight_color: HighlightColor::default(),
-            theme: ThemeKind::System,
+            theme: ThemePreferences::default(),
+            shortcuts: Default::default(),
         }
     }
 }
@@ -335,12 +338,18 @@ mod tests {
             }],
             highlights: Vec::new(),
             highlight_color: HighlightColor::Yellow,
-            theme: ThemeKind::NordDark,
+            shortcuts: Default::default(),
+            theme: ThemePreferences {
+                mode: crate::theme::Appearance::Dark,
+                dark: crate::theme::ThemeKind::NordDark,
+                ..Default::default()
+            },
         };
         let json = serde_json::to_string(&state).unwrap();
         assert!(json.contains(r#""fit":"width""#));
         assert!(json.contains(r#""mode":"sepia""#));
-        assert!(json.contains(r#""theme":"nord-dark""#));
+        let migrated: SavedState = serde_json::from_str(r#"{"theme":"nord-dark"}"#).unwrap();
+        assert_eq!(migrated.theme, state.theme);
         let round: SavedState = serde_json::from_str(&json).unwrap();
         assert_eq!(state, round);
         let legacy: SavedState =

@@ -82,7 +82,7 @@ impl ReaderView {
                     theme.muted,
                 )),
             "Open a PDF",
-            Some("Ctrl O"),
+            Some(self.shortcuts.hint(Shortcut::OpenDocument)),
             theme,
         )
         .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx)));

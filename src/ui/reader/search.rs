@@ -29,6 +29,16 @@ impl ReaderView {
             if tab.text_in_flight.is_some() {
                 return;
             }
+            if !search_wants_all
+                && tab.selection.is_none()
+                && tab.texts.len() > TEXT_KEEP_RADIUS * 2 + 16
+            {
+                tab.trim_texts(
+                    TEXT_KEEP_RADIUS
+                        .max(first.abs_diff(tab.page))
+                        .max(last.abs_diff(tab.page)),
+                );
+            }
             let count = tab.doc.page_count();
             if count == 0 || tab.texts.len() + tab.text_failed.len() >= count {
                 return;
@@ -144,6 +154,10 @@ impl ReaderView {
                         || search.scanned.len() >= this.tabs[position].doc.page_count());
                 if visible || has_selection || progress {
                     cx.notify();
+                } else if searching {
+                    // Continue scanning without relying on another paint.
+                    let page = this.tabs[position].page;
+                    this.request_texts(page, page, cx);
                 }
             })
             .ok();

@@ -4,6 +4,13 @@ A minimal, modern, native PDF reader written in Rust with [GPUI](https://gpui.rs
 
 ---
 
+## Reader redesign
+
+The 38 px tab bar and 40 px toolbar reserve 78 px above the document.
+The floating status indicator reserves no space. Use Ctrl+K for commands,
+Ctrl+G for page jumps and Ctrl+Shift+A for theme previews. Settings stores
+a light and dark palette independently. Escape cancels a preview.
+
 ## 1. Vision
 
 **One job: make reading PDFs feel calm.**
@@ -65,7 +72,8 @@ src/
         ├── titlebar.rs  title bar, document tabs, window caption controls
         ├── toolbar.rs   toolbar layout, pager, zoom menu, More menu, copy page text
         ├── sidebar.rs   Pages/Outline/Bookmarks/Search panels, tiles, resize drag
-        ├── statusbar.rs bottom status bar
+        ├── statusbar.rs floating status
+        ├── palette.rs   commands, page jumps and theme previews
         ├── canvas.rs    page virtualizer, lazy render scheduling, scrollbar, links, selection paint
         ├── search.rs    inline search field, hit cycling, background text scanning
         ├── dialogs.rs   external-link dialog, error banner
@@ -77,8 +85,8 @@ src/
 ### Data flow
 
 1. **Open** (`Ctrl+O`, `+`, More → Open PDF…, empty-state button, CLI args, drag-drop) → file picker or path → `Document::open` → new tab appended.
-2. Each tab owns its `Document`, page index, zoom mode, scroll/animation state, page image cache, text cache, search index and selection. Switching tabs swaps the active index without re-rasterizing.
-3. `render()` composes title bar, toolbar, sidebar + canvas, status bar, overlays. `layout::PageLayout` computes page positions from cached page sizes, viewport size and zoom/fit mode.
+2. Each tab owns its `Document`, page index, zoom mode, scroll/animation state, page image cache, text cache, search index and selection. Tabs share one rendering pool. The previous tab keeps up to 16 MiB of requested images for quick switching. Older tabs release their images and render again on demand.
+3. `render()` composes title bar, toolbar, sidebar + canvas, floating status and overlays. `layout::PageLayout` computes page positions from cached page sizes, viewport size and zoom/fit mode.
 4. Visible pages are requested via background tasks at the exact effective raster scale (`layout.scale * DPR`, quantized only to millionths for the cache key; `tile_grid` for large zoom, thumbnails at low resolution); results fold into the tab's cache in coalesced bursts and trigger one `cx.notify()` per batch. Tiles are drawn at native pixel size (no scale-bucket resampling or overlap stretch), so text stays crisp. Evicted GPU textures are drained on the owning window. Idle frames skip scheduling via a cached schedule key, and the wanted set is compared before locking the worker pool.
 5. Text extraction is lazy and incremental (`PageText` cells); search, selection, copy and outlines build on it. Folded search indexes are built on first search, search queries are normalized once, off-screen prefetch does not wake the UI unnecessarily, and closing search trims far-away cached page text.
 6. Input: GPUI actions dispatch from key context (`Rpdf`, `Rail`, `Search`, `Pill`, `Zoom`); scroll/zoom animation ticks run on the display frame clock.
@@ -87,7 +95,7 @@ src/
 
 - **Never render on the UI thread.** Document rasterization only runs in background tasks.
 - **Animated zoom with exact-scale tiling**: zoom changes ease visual scale and anchored scroll over 160 ms (100 ms for `Ctrl+wheel`) and retarget from the current frame on repeated input; tile rasterization pauses during the transition, then a 120 ms debounce settles before re-rasterizing at `layout.scale * DPR`. Textures map 1:1 to device pixels while the complete previous cached raster shows scaled beneath incoming exact tiles, so grid changes never expose the page background; previously rendered scales stay cached until LRU eviction.
-- **Bounded caches** for base rasters and GPU images, evicted by distance and byte budget.
+- **Bounded caches** with a 96 MiB active image budget. Normal images double as the source for other reading modes.
 - **Errors are values** (`anyhow::Result`), shown as a dismissible banner rather than panics.
 - **All chrome styling derives from `theme.rs` tokens.**
 
@@ -95,16 +103,16 @@ src/
 
 ## 4. Design system summary
 
-See [DESIGN.md](DESIGN.md) for the full system and reference mock.
+See [DESIGN.md](DESIGN.md) for the full system and native screenshots.
 
-- **Surfaces (dark)**: canvas `#0D0B09`, titlebar `#110F0D`, toolbar `#17130F`, sidebar `#14110E`, statusbar `#15120F`, surface `#221C17`, surface_raised `#2D251E`, hairline `#30271F`.
-- **Ink/accent**: ink `#F3ECE4`, muted `#9C8F83`, accent `#FF7A1A`, accent_text `#FFA45C`, accent_dim `#3E2515`, focus `#FF9A4D`, pdf_badge `#FF7A1A`.
-- Light palette mirrors the same warm orange family on cream surfaces and follows system appearance.
+- **Ember Dark surfaces**: canvas `#0D0B09`, titlebar `#110F0D`, toolbar `#17130F`, sidebar `#14110E`, statusbar `#15120F`, surface `#221C17`, surface_raised `#2D251E`, hairline `#30271F`.
+- **Ember ink/accent**: ink `#F3ECE4`, muted `#9C8F83`, accent `#FF7A1A`, accent_text `#FFA45C`, accent_dim `#3E2515`, focus `#FF9A4D`, pdf_badge `#FF7A1A`.
+- Ember Light complements Ember Dark. Graphite and Zinc are the System defaults.
 - **Typography**: bundled Geist (400/500/600), 14 px wordmark, 12 px labels/controls, 10.5 px captions, 12 px status; tabular numerals for changing values.
-- **Geometry**: titlebar 40, toolbar 52, statusbar 36, toolbar controls 38×34 (19 px icons), radius 9 controls / 10 panels, sidebar default 280 (196–340), thumbnails 132 wide with 22 px badges; page gutter 32, page gap 16.
-- **Responsive toolbar**: compact `< 1160` hides search field/bookmark/copy/fit/fullscreen (search collapses to icon); minimal `< 880` additionally hides zoom controls.
-- **Focus mode**: `Ctrl+Shift+F` / toolbar / More toggles a windowed distraction-free view (title bar kept; toolbar, sidebar, status bar and scrollbar hidden); `Esc` exits.
-- **Fullscreen**: `F11` / toolbar toggles true presentation fullscreen hiding all chrome and the scrollbar; `Esc` restores the window.
+- **Geometry** uses a 38 px title bar, 40 px toolbar, 34 × 30 px controls, 17 px icons, 6 px control radii and 8 px panel radii. The 280 px sidebar resizes from 196 to 340 px.
+- **Responsive toolbar** collapses search to an icon, then removes zoom steppers and secondary actions as space decreases.
+- **Focus mode**: `Ctrl+Shift+F` / commands / More toggles a windowed distraction-free view (title bar kept; toolbar, sidebar, floating status and scrollbar hidden); `Esc` exits.
+- **Fullscreen**: `F11` / More toggles true presentation fullscreen hiding all chrome and the scrollbar; `Esc` restores the window.
 - **Page themes**: Normal, Dim, Dark, Sepia applied to page and thumbnail rasters only (section renamed from "Reading mode" to keep it distinct from focus mode).
 - **Motion**: eased scroll/rail motion and eased zoom transitions (ease-out cubic, geometric scale interpolation, pointer/centre anchor); hover/focus washes 120–180 ms; `reduce_motion` snaps transitions.
 - **Text & selection**: visible pages extract first, nearby pages prefetch in the background (all pages while searching); selection drags repaint live on every pointer move.
@@ -129,10 +137,10 @@ See [DESIGN.md](DESIGN.md) for the full system and reference mock.
 ### M2 — Sidebar & navigation — done
 - [x] Thumbnail rail with active-page frame and badges; follows current page.
 - [x] Outline panel from the PDF, click to jump.
-- [x] User bookmarks (`Ctrl+D` / toolbar / More menu, Bookmarks panel, persisted).
+- [x] User bookmarks (`Ctrl+D` / commands / More menu, Bookmarks panel, persisted).
 - [x] Resizable sidebar (196–340), mode tiles Pages/Outline/Bookmarks/Search, keyboard rail selection.
 - [x] Links (internal jumps with `Alt+←` back, external-link confirmation dialog).
-- [x] Presentation fullscreen (`F11` / toolbar / More menu, `Esc` to exit).
+- [x] Presentation fullscreen (`F11` / commands / More menu, `Esc` to exit).
 
 ### M3 — Reading features — done
 - [x] Text search (`Ctrl+F`) inline with live results, hit steppers, highlights, sidebar results, `Esc` to close.
@@ -149,7 +157,7 @@ See [DESIGN.md](DESIGN.md) for the full system and reference mock.
 - [x] Cleanup: modular `ui/reader/*` files, dead code removed, warning-free build.
 
 ### M4.5 — Refinement after user testing — done
-- [x] Smaller chrome: shrunk title bar, toolbar, sidebar, status bar, controls, icons, type and spacing.
+- [x] Smaller chrome: shrunk title bar, toolbar, sidebar, floating status, controls, icons, type and spacing.
 - [x] Live text selection: drag highlight repaints on every pointer move without delay.
 - [x] Presentation fullscreen: true fullscreen canvas with all chrome and scrollbar hidden; `Esc` / `F11` restore.
 - [x] Orange-on-black palette with a warm cream/orange light palette.
@@ -160,7 +168,7 @@ See [DESIGN.md](DESIGN.md) for the full system and reference mock.
 ### M4.6 — Post-testing refinement — done
 - [x] Crisp page rendering: tiles keyed and rasterized at exact effective scale (`layout.scale * DPR`) and drawn at native size without tile-overlap stretch.
 - [x] Sidebar resize fixed: bidirectional live drag, overlay handle above canvas/sidebar, clamped 196–340 px, persisted on release.
-- [x] Windowed focus reading mode (`Ctrl+Shift+F` / toolbar / More, `Esc` exits): hides toolbar, sidebar, status bar and scrollbar while keeping the title bar and normal window; distinct from presentation fullscreen.
+- [x] Windowed focus reading mode (`Ctrl+Shift+F` / commands / More, `Esc` exits): hides toolbar, sidebar, floating status and scrollbar while keeping the title bar and normal window; distinct from presentation fullscreen.
 - [x] Page-theme naming clarified (`Page theme` menu header, docs synced) and shortcut hints documented.
 
 ### M4.7 — Smooth zoom polish — done

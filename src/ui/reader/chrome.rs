@@ -35,7 +35,7 @@ impl Render for TipView {
             .text_size(px(theme::TEXT_CAPTION))
             .child(div().text_color(theme.ink).child(self.label.clone()))
             .when_some(self.shortcut.clone(), |this, shortcut| {
-                this.child(div().text_color(theme.muted).child(shortcut))
+                this.child(kbd(shortcut, theme.muted))
             })
     }
 }
@@ -44,7 +44,7 @@ impl Render for TipView {
 pub fn with_tooltip(
     element: Stateful<Div>,
     label: impl Into<SharedString>,
-    shortcut: Option<&'static str>,
+    shortcut: Option<String>,
     theme: Theme,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
@@ -90,14 +90,21 @@ pub enum BtnState {
     Disabled,
 }
 
+#[derive(Clone, Copy)]
+enum ButtonVariant {
+    Ghost,
+    Surface,
+}
+
 fn icon_button_impl(
     id: ElementId,
     icon: Icon,
     state: BtnState,
-    raised: bool,
+    variant: ButtonVariant,
     theme: Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let raised = matches!(variant, ButtonVariant::Surface);
     let active = state == BtnState::Active;
     let enabled = state != BtnState::Disabled;
     let color = match (active, enabled) {
@@ -162,7 +169,14 @@ pub fn icon_button(
     theme: Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    icon_button_impl(id.into(), icon, state, false, theme, on_click)
+    icon_button_impl(
+        id.into(),
+        icon,
+        state,
+        ButtonVariant::Ghost,
+        theme,
+        on_click,
+    )
 }
 
 /// Icon-only toolbar button with a secondary surface at rest, matching the
@@ -174,7 +188,14 @@ pub fn raised_icon_button(
     theme: Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    icon_button_impl(id.into(), icon, state, true, theme, on_click)
+    icon_button_impl(
+        id.into(),
+        icon,
+        state,
+        ButtonVariant::Surface,
+        theme,
+        on_click,
+    )
 }
 
 /// Build a text button (used for dialogs and empty states).
@@ -243,4 +264,67 @@ pub fn step_button(
     } else {
         el.opacity(0.45)
     }
+}
+
+pub(super) fn kbd(label: impl Into<SharedString>, ink: Rgba) -> Div {
+    let label: SharedString = label.into();
+    div()
+        .flex_none()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(Rgba { a: 0.28, ..ink })
+        .px(px(5.0))
+        .py(px(1.0))
+        .text_size(px(theme::TEXT_CAPTION))
+        .font_features(super::tabular_numerals())
+        .text_color(ink)
+        .child(label)
+}
+
+pub(super) fn commands_button(
+    theme: Theme,
+    shortcut: String,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id("commands-button")
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .h(px(theme::CONTROL_H))
+        .px(px(8.0))
+        .rounded(px(theme::RADIUS_CONTROL))
+        .text_size(px(theme::TEXT_LABEL))
+        .text_color(theme.ink)
+        .cursor_pointer()
+        .hover(move |s| s.bg(theme.hover))
+        .active(move |s| s.bg(theme.pressed))
+        .on_click(click)
+        .child("Commands")
+        .child(kbd(shortcut, theme.muted))
+}
+
+pub(super) fn popover(theme: Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(theme::RADIUS_PANEL))
+        .bg(theme.surface_raised)
+        .border_1()
+        .border_color(theme.hairline)
+        .shadow_lg()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+pub(super) fn segment(id: impl Into<ElementId>, active: bool, theme: Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .min_w(px(0.0))
+        .rounded(px(theme::RADIUS_CONTROL))
+        .cursor_pointer()
+        .when(active, |d| d.bg(theme.accent_dim))
+        .when(!active, |d| d.hover(move |s| s.bg(theme.hover)))
 }

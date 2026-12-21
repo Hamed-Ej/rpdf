@@ -1,6 +1,6 @@
 //! Page layout: one source of truth for page sizes, positions, the visible
 //! page range and the scroll extent. The page viewport is the window minus
-//! the title bar, toolbar, status bar and sidebar; fitting and zoom
+//! the title bar, toolbar and sidebar; fitting and zoom
 //! anchoring all derive from this same geometry, so toggling any chrome
 //! keeps the fit result consistent with what is actually on screen.
 
@@ -11,7 +11,7 @@ use crate::theme;
 pub const PAGE_GUTTER: f32 = 32.0;
 /// Vertical gap between stacked pages, in CSS pixels.
 pub const PAGE_GAP: f32 = 16.0;
-/// Extra scrollable room below the last page, so it can clear the status bar
+/// Extra scrollable room below the last page, so it can clear floating status
 /// and settle with breathing room at the end of a long document.
 pub const BOTTOM_CLEARANCE: f32 = 52.0;
 /// Bounds for the effective page scale, in CSS pixels per PDF point.
@@ -19,8 +19,7 @@ pub const MIN_SCALE: f32 = 0.1;
 pub const MAX_SCALE: f32 = 8.0;
 
 /// Total vertical chrome that sits above the page viewport (title bar +
-/// toolbar). The status bar is part of the column layout instead, so it is
-/// measured separately by the caller.
+/// toolbar).
 pub const fn chrome_top_h() -> f32 {
     theme::TITLEBAR_H + theme::TOOLBAR_H
 }
@@ -47,7 +46,7 @@ pub fn page_viewport(
         return (window_w.max(1.0), (window_h - theme::TITLEBAR_H).max(160.0));
     }
     let w = (window_w - if sidebar_open { sidebar_w } else { 0.0 }).max(200.0);
-    let h = (window_h - chrome_top_h() - theme::STATUSBAR_H).max(160.0);
+    let h = (window_h - chrome_top_h()).max(160.0);
     (w, h)
 }
 
@@ -304,7 +303,7 @@ mod tests {
     fn page_viewport_subtracts_chrome_and_sidebar() {
         let (w, h) = page_viewport(1200.0, 900.0, false, 232.0, false, false);
         assert_eq!(w, 1200.0);
-        assert_eq!(h, 900.0 - chrome_top_h() - theme::STATUSBAR_H);
+        assert_eq!(h, 900.0 - chrome_top_h());
         let (w2, _) = page_viewport(1200.0, 900.0, true, 232.0, false, false);
         assert_eq!(w2, 1200.0 - 232.0);
         let (fw, fh) = page_viewport(1200.0, 900.0, true, 232.0, true, false);
