@@ -6,6 +6,15 @@
 
 use super::*;
 
+fn append_digits(edit: &mut String, fresh: &mut bool, text: &str) {
+    for digit in text.chars().filter(char::is_ascii_digit) {
+        if std::mem::take(fresh) {
+            edit.clear();
+        }
+        edit.push(digit);
+    }
+}
+
 impl ReaderView {
     /// Page under a window-space point, with the point in that page's display
     /// coordinates. Shared by selection hit-testing, link hover and mouse-down
@@ -580,7 +589,7 @@ impl ReaderView {
         if on && (self.search.open || !self.search.query.is_empty()) {
             self.reset_search();
             if self.sidebar_tab == SidebarTab::Search {
-                self.sidebar_tab = SidebarTab::Pages;
+                self.set_sidebar_tab(SidebarTab::Pages, cx);
             }
         }
         self.focus_mode = on;
@@ -650,7 +659,7 @@ impl ReaderView {
 
         if self.rail_open {
             let page = self.tabs[self.active].page;
-            self.rail_selection = Some(page);
+            self.rail_selection = (self.sidebar_tab == SidebarTab::Pages).then_some(page);
             self.rail_page = None;
             window.focus(&self.rail_focus, cx);
         } else {
@@ -663,6 +672,8 @@ impl ReaderView {
 
     pub(super) fn set_sidebar_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
         self.sidebar_tab = tab;
+        self.rail_selection = None;
+        self.search.revealed_row = None;
         self.rail_offset = 0.0;
         self.rail_target = 0.0;
         self.rail_scrolling = false;
@@ -752,13 +763,7 @@ impl ReaderView {
             return;
         };
         if let Some(edit) = self.pill_edit.as_mut() {
-            if self.pill_fresh {
-                edit.clear();
-                self.pill_fresh = false;
-            }
-            for ch in text.chars().filter(|ch| ch.is_ascii_digit()) {
-                edit.push(ch);
-            }
+            append_digits(edit, &mut self.pill_fresh, text);
         }
         cx.stop_propagation();
         cx.notify();
@@ -835,15 +840,26 @@ impl ReaderView {
             return;
         };
         if let Some(edit) = self.zoom_edit.as_mut() {
-            if self.zoom_fresh {
-                edit.clear();
-                self.zoom_fresh = false;
-            }
-            for ch in text.chars().filter(|ch| ch.is_ascii_digit()) {
-                edit.push(ch);
-            }
+            append_digits(edit, &mut self.zoom_fresh, text);
         }
         cx.stop_propagation();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_digits;
+
+    #[test]
+    fn numeric_fields_only_replace_the_prefill_on_a_digit() {
+        let mut edit = String::from("125");
+        let mut fresh = true;
+        append_digits(&mut edit, &mut fresh, "x");
+        assert_eq!(edit, "125");
+        assert!(fresh);
+        append_digits(&mut edit, &mut fresh, "2");
+        append_digits(&mut edit, &mut fresh, "00%");
+        assert_eq!(edit, "200");
     }
 }

@@ -2,6 +2,19 @@ use super::chrome::{caret_bar, step_button};
 use super::icons::Icon;
 use super::*;
 
+/// Keep a visible match stationary. For an oversized match, show its start.
+fn reveal_match(start: f32, end: f32, current: f32, view: f32, max: f32) -> f32 {
+    let margin = 24.0_f32.min(view * 0.25);
+    let desired = if start >= current + margin && end <= current + view - margin {
+        current
+    } else if end - start > view - 2.0 * margin {
+        start - margin
+    } else {
+        (start + end - view) * 0.5
+    };
+    desired.clamp(0.0, max)
+}
+
 impl ReaderView {
     /// Queue the next page whose text is missing: the nearest unextracted page
     /// in the visible slice first, and, while a search is open, every other
@@ -215,6 +228,7 @@ impl ReaderView {
 
     /// Recompute hits for the active tab from whatever page text is available.
     fn refresh_search(&mut self) {
+        self.search.revealed_row = None;
         self.search.hits.clear();
         self.search.current = None;
         self.search.scanned.clear();
@@ -295,14 +309,22 @@ impl ReaderView {
         };
         let y0 = page.top + rect[1] * layout.scale;
         let y1 = page.top + rect[3] * layout.scale;
-        let current = tab.target;
-        if y0 >= current + 24.0 && y1 <= current + height - 24.0 {
+        let x0 = page.x + rect[0] * layout.scale;
+        let x1 = page.x + rect[2] * layout.scale;
+        let x = reveal_match(x0, x1, tab.target_x, width, layout.max_x);
+        let y = reveal_match(
+            y0,
+            y1,
+            tab.target,
+            height,
+            (layout.total_h - height).max(0.0),
+        );
+        if x == tab.target_x && y == tab.target {
             return;
         }
-        let max = (layout.total_h - height).max(0.0);
-        let desired = ((y0 + y1) * 0.5 - height * 0.5).clamp(0.0, max);
         let tab = &mut self.tabs[active];
-        tab.target = desired;
+        tab.target_x = x;
+        tab.target = y;
         self.scroll_tau = WHEEL_TAU;
         self.start_scrolling(cx);
     }
@@ -370,7 +392,7 @@ impl ReaderView {
         }
         self.reset_search();
         if self.sidebar_tab == SidebarTab::Search {
-            self.sidebar_tab = SidebarTab::Pages;
+            self.set_sidebar_tab(SidebarTab::Pages, cx);
         }
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -393,7 +415,7 @@ impl ReaderView {
         self.search_step(-1, cx);
     }
 
-    fn search_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+    pub(super) fn search_step(&mut self, delta: isize, cx: &mut Context<Self>) {
         let len = self.search.hits.len();
         if len == 0 {
             return;
@@ -788,5 +810,19 @@ impl ReaderView {
             })
             .when(has_query || focused, |this| this.child(close))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reveal_match;
+
+    #[test]
+    fn search_reveals_offscreen_columns_without_moving_visible_lines() {
+        assert_eq!(reveal_match(900., 940., 0., 400., 1000.), 720.);
+        assert_eq!(reveal_match(100., 130., 50., 400., 1000.), 50.);
+        assert_eq!(reveal_match(10., 40., 700., 400., 1000.), 0.);
+        assert_eq!(reveal_match(1350., 1390., 0., 400., 1000.), 1000.);
+        assert_eq!(reveal_match(300., 900., 0., 400., 1000.), 276.);
     }
 }

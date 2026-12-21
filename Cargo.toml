@@ -1,11 +1,14 @@
 [package]
 name = "rpdf"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 description = "A minimal, modern PDF reader built with GPUI"
 license = "MIT"
 authors = ["hamed"]
 readme = "README.md"
+
+[features]
+visual-tests = ["gpui_platform/test-support"]
 
 [build-dependencies]
 embed-resource = "3"
@@ -24,11 +27,15 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 smallvec = "1"
 # Async bridge from the tile worker threads back to the GPUI task.
 async-channel = "2.5"
+semver = "1"
+sha2 = "0.11"
+tempfile = "3"
 
 # Lets the window blend into the app's own title bar on Windows 11: see src/platform.rs.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_Graphics_Dwm",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",

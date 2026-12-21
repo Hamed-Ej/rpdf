@@ -230,6 +230,10 @@ impl SavedState {
 /// `%APPDATA%\rpdf\state.json` on Windows, with sensible fallbacks for the
 /// other platforms and for environments without a roaming profile.
 pub fn state_path() -> Option<PathBuf> {
+    #[cfg(feature = "visual-tests")]
+    if crate::app::visual_test() {
+        return None;
+    }
     if let Some(appdata) = std::env::var_os("APPDATA") {
         return Some(PathBuf::from(appdata).join("rpdf").join("state.json"));
     }

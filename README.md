@@ -36,7 +36,7 @@ rPDF is a quiet, dark-first PDF reader designed around a single focused window. 
 - **Highlights** — mark the selection (or the word under a click, or each page segment of a multi-page selection) with `Ctrl+Shift+H`, the toolbar marker, or the More menu; press again to remove. Colours are Yellow, Green, Blue, Pink, Purple, and Orange, stored per mark and persisted with the app state. The wash is rendered as an ink-knockout mask over the page raster, so text stays crisp and readable in every page theme.
 - **Themes** — **Settings** offers System plus named palettes (Catppuccin Mocha/Latte, Nord Dark/Light, Gruvbox Dark/Light, Solarized Dark/Light, Tokyo Night/Day) with a smooth cross-fade. The window/taskbar icon follows the active palette, including OS light/dark switches under System.
 - **Sidebar** — icon-over-label tiles for **Pages**, **Outline**, **Bookmarks**, and **Search** (while active). The thumbnail rail uses an orange selection frame and page badge; the sidebar is keyboard navigable, resizable from 196–340 px with live reflow, and persisted between sessions.
-- **Canvas** — continuous vertical scrolling, lazy background rasterization, smooth cursor-anchored zoom (keyboard shortcuts, presets, fit modes, and `Ctrl+wheel`), text selection and copy, search highlights, page links, user highlights, and page themes (**Normal**, **Dim**, **Dark**, **Sepia**).
+- **Canvas** — continuous vertical scrolling and horizontal panning, lazy background rasterization, smooth cursor-anchored zoom (keyboard shortcuts, presets, fit modes, and `Ctrl+wheel`), text selection and copy, search highlights, page links, user highlights, and page themes (**Normal**, **Dim**, **Dark**, **Sepia**).
 - **Focus mode** — a windowed distraction-free view that hides the toolbar, sidebar, status bar, and scrollbar while keeping the title bar and window frame. Toggle with `Ctrl+Shift+F`, the toolbar button, or the More menu; exit with `Esc`.
 - **Status bar** — filename, page position, zoom, live render/search state while active, and the current page theme when not Normal.
 - **Multi-tab workflow** — open multiple PDFs in tabs, drag files onto the window, or pass paths on the command line.
@@ -48,12 +48,34 @@ The interface follows a dark-first orange-on-black design system with a matching
 
 ### Option 1 — Windows Installer
 
-Download **`rPDF-Setup-0.0.2.exe`** from the [latest release](https://github.com/Hamed-Ej/rpdf/releases/latest) and run it.
+Download **`rPDF-Setup-0.0.3.exe`** from the [latest release](https://github.com/Hamed-Ej/rpdf/releases/latest) and run it.
 
 - Installs per-user to `%LOCALAPPDATA%\Programs\rPDF` — no administrator prompt required.
 - Adds a **Start Menu** shortcut and an optional **Desktop** shortcut.
 - Registers `rpdf.exe` in Windows App Paths.
 - Includes an uninstaller under **Settings → Apps**.
+
+### Automatic updates
+
+Windows x64 release builds check [GitHub Releases](https://github.com/Hamed-Ej/rpdf/releases)
+on launch and every six hours while open. **Settings → Check for updates**
+starts a check immediately. When a newer stable version is available, rPDF
+downloads the executable in the background, checks its size and SHA-256 digest
+against GitHub's release metadata, and replaces the executable in place.
+Open documents stay open. The new version runs the next time you launch rPDF.
+
+Updates require the Windows system copy of `curl.exe`, a writable app folder,
+and space for the download. The previous executable is kept beside the new
+one with a `.rpdf-previous` suffix. Failed checks
+retry at the next scheduled check. Debug and visual-test builds only check
+when requested and never replace themselves. Versions shipped before the
+updater was added need a one-time upgrade to a build that includes it.
+
+For maintainers, publish a stable `vMAJOR.MINOR.PATCH` tag with the matching
+Cargo version and the `rpdf.exe` release asset. The release workflow already
+publishes that asset. On Windows, `cargo test update::tests -- --include-ignored`
+also tests replacement of a running fixture and verifies a real release
+download without executing it.
 
 ### Option 2 — Build from Source
 
@@ -74,13 +96,25 @@ cargo build --release
 
 The release binary is written to `target\release\rpdf.exe`.
 
+### Visual smoke test
+
+Run `cargo run --features visual-tests -- --visual-test` on Windows. The reader
+opens the bundled sample in a separate window, exercises zoom, horizontal
+scrolling, the sidebar, search, resizing and settings, then exits. The test
+ignores saved reader settings and leaves them unchanged.
+
+Inspect the seven PNGs in `target/visual-tests`. Compare `zoom.png` with
+`pan.png` for sideways movement and check `compact.png` for clipped controls.
+GPUI captures the rendered application scene directly. Native dialogs, OS
+window decorations and physical mouse or keyboard delivery are outside this test.
+
 To package the installer yourself, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 ```
 
-This produces `dist\rPDF-Setup-0.0.2.exe`. If `ISCC.exe` is not on `PATH` or in a standard install location, set `ISCC_PATH`.
+This produces `dist\rPDF-Setup-0.0.3.exe`. If `ISCC.exe` is not on `PATH` or in a standard install location, set `ISCC_PATH`.
 
 ### Automated releases
 
@@ -90,8 +124,8 @@ This produces `dist\rPDF-Setup-0.0.2.exe`. If `ISCC.exe` is not on `PATH` or in 
 To cut a release, update the version in `Cargo.toml`, add `docs/releases/vX.Y.Z.md`, commit, then tag and push:
 
 ```powershell
-git tag v0.0.2
-git push origin v0.0.2
+git tag v0.0.3
+git push origin v0.0.3
 ```
 
 > **Windows build notes**
@@ -120,6 +154,7 @@ The page field accepts a number and jumps on `Enter` (the first digit replaces t
 | `Ctrl+0` | Fit width |
 | Zoom dropdown | Presets 50–400%, Fit width, Fit page, Enter zoom… |
 | Wheel | Smooth scroll (eased, trackpads included) |
+| Shift+wheel, sideways swipe, or drag the bottom scrollbar | Pan horizontally when the page is wider than the viewport |
 | Scrollbar drag / track click | Scrub the document directly |
 | `Ctrl+B` | Open / close the sidebar (and focus it) |
 | `Ctrl+D` | Toggle a bookmark on the current page |
@@ -128,8 +163,8 @@ The page field accepts a number and jumps on `Enter` (the first digit replaces t
 | `Ctrl+Shift+F` | Toggle windowed focus mode (chrome hidden, title bar kept) |
 | `F11` | Toggle presentation fullscreen (all chrome hidden) |
 | `Alt+←` | Return to the page before a link jump |
-| `↑` / `↓` in the sidebar | Move the page selection |
-| `Enter` in the sidebar | Jump to the selected page |
+| `↑` / `↓` in the sidebar | Select a page, outline entry, bookmark, or search result |
+| `Enter` in the sidebar | Jump to the selected sidebar item |
 | `Esc` in the sidebar | Return focus to the page |
 | `Ctrl+F` | Open / focus inline search |
 | `Enter`, `Shift+Enter` (or `↑` / `↓`) in search | Next / previous hit |
@@ -198,7 +233,7 @@ docs/
 ├── screenshot.png       application screenshot used in this README
 ├── releases/
 │   ├── v0.0.1.md        release notes for v0.0.1
-│   └── v0.0.2.md        release notes for v0.0.2
+│   └── v0.0.3.md        release notes for v0.0.3
 └── design/
     └── rpdf-redesign.png  reference mock
 installer/
@@ -206,7 +241,7 @@ installer/
 tools/
 ├── bin/fxc.exe          prebuilt shader-compiler shim
 ├── setup.ps1            rebuilds the fxc shim
-├── build-installer.ps1  builds release + dist\rPDF-Setup-0.0.2.exe
+├── build-installer.ps1  builds release + dist\rPDF-Setup-0.0.3.exe
 └── fxc-shim/            `fxc.exe` replacement for machines without the Windows SDK
 sample.pdf               five-page demo document used by the tests
 ```

@@ -298,6 +298,43 @@ impl ReaderView {
                             ),
                     )
                     .child(families)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .border_t_1()
+                            .border_color(theme.hairline)
+                            .pt(px(theme::SPACE_2))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .text_size(px(theme::TEXT_LABEL))
+                                    .child(format!("rPDF v{}", update::VERSION))
+                                    .child(
+                                        div()
+                                            .text_size(px(theme::TEXT_CAPTION))
+                                            .text_color(theme.muted)
+                                            .child(self.update_status.label()),
+                                    ),
+                            )
+                            .when(
+                                !matches!(
+                                    self.update_status,
+                                    UpdateStatus::Checking | UpdateStatus::Installed(_)
+                                ),
+                                |row| {
+                                    row.child(text_button(
+                                        "check-updates",
+                                        "Check for updates",
+                                        theme,
+                                        cx.listener(|this, _, _, cx| this.check_updates(cx)),
+                                    ))
+                                },
+                            ),
+                    )
                     .child(div().flex().justify_end().child(
                         text_button("settings-close", "Close", theme, |_, _, _| {}).on_click(
                             cx.listener(|this, _, _, cx| {

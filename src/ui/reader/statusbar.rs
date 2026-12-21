@@ -140,6 +140,17 @@ impl ReaderView {
                     ),
             )
             .child(div().flex_1())
+            .when(
+                matches!(self.update_status, UpdateStatus::Installed(_)),
+                |bar| {
+                    bar.child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.accent_text)
+                            .child("Updated · reopen rPDF"),
+                    )
+                },
+            )
             .when_some(state, |this, state| {
                 this.child(
                     div()

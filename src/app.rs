@@ -9,6 +9,13 @@ use crate::ui::reader::ReaderView;
 /// apply the system-border and taskbar-icon tweaks.
 pub const WINDOW_TITLE: &str = "rpdf";
 
+#[cfg(feature = "visual-tests")]
+pub fn visual_test() -> bool {
+    std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--visual-test")
+}
+
 /// Geist, bundled in `assets/fonts` so the chrome does not inherit the system UI
 /// font. Registered before any window opens; `theme::FONT_FAMILY` names it.
 fn register_fonts(cx: &mut App) {
@@ -26,6 +33,12 @@ fn register_fonts(cx: &mut App) {
 pub fn run() {
     // `rpdf a.pdf b.pdf` opens each document in its own tab.
     let initial_paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    #[cfg(feature = "visual-tests")]
+    let initial_paths = if visual_test() {
+        vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sample.pdf")]
+    } else {
+        initial_paths
+    };
 
     gpui_platform::application()
         .with_assets(crate::ui::reader::RpdfAssets)
@@ -51,6 +64,10 @@ pub fn run() {
                     let view = cx.new(move |cx| ReaderView::new(cx, initial_paths));
                     let focus = view.read(cx).focus_handle().clone();
                     window.focus(&focus, cx);
+                    #[cfg(feature = "visual-tests")]
+                    if visual_test() {
+                        view.update(cx, |_, cx| ReaderView::run_visual_test(window, cx));
+                    }
                     view
                 },
             )

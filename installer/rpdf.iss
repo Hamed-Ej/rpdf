@@ -7,10 +7,10 @@
 
 #define AppName "rPDF"
 #ifndef AppVersion
-  #define AppVersion "0.0.2"
+  #define AppVersion "0.0.3"
 #endif
 #ifndef AppVersionNumeric
-  #define AppVersionNumeric "0.0.2.0"
+  #define AppVersionNumeric "0.0.3.0"
 #endif
 #define AppPublisher "hamed"
 #define AppExe "rpdf.exe"
@@ -66,3 +66,6 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\rpdf.ex
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+Type: files; Name: "{app}\{#AppExe}.rpdf-previous"

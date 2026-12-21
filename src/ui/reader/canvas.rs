@@ -1,5 +1,31 @@
 use super::*;
 
+fn wheel_pixels(delta: ScrollDelta, shift: bool) -> (f32, f32) {
+    let (x, y) = match delta {
+        ScrollDelta::Pixels(d) => (d.x.as_f32(), d.y.as_f32()),
+        ScrollDelta::Lines(d) => (d.x * WHEEL_LINE, d.y * WHEEL_LINE),
+    };
+    // Windows already maps Shift+wheel to X. Other backends may send Y.
+    if shift && x == 0.0 { (y, 0.0) } else { (x, y) }
+}
+
+fn selection_scroll(pointer: f32, extent: f32, dt: f32) -> f32 {
+    let edge = AUTO_SCROLL_EDGE.min(extent * 0.5);
+    if edge <= 0.0 {
+        return 0.0;
+    }
+    let distance = pointer - pointer.clamp(edge, extent - edge);
+    (distance / edge).clamp(-1.5, 1.5) * AUTO_SCROLL_SPEED * dt
+}
+
+fn resized_column(old: &PageLayout, new: &PageLayout, page: usize, offset: f32) -> f32 {
+    let (Some(before), Some(after)) = (old.page_rect(page), new.page_rect(page)) else {
+        return 0.0;
+    };
+    let fraction = (offset + old.viewport_w * 0.5 - before.x) / before.width.max(1.0);
+    (after.x + fraction * after.width - new.viewport_w * 0.5).clamp(0.0, new.max_x)
+}
+
 impl ReaderView {
     pub(super) fn scroll_to_page(
         &mut self,
@@ -317,14 +343,17 @@ impl ReaderView {
         );
     }
 
-    fn scroll_by(&mut self, pixels: f32, cx: &mut Context<Self>) {
+    fn scroll_by(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
         let (width, height) = (self.viewport_w, self.viewport_h);
         self.settle_zoom(width, height);
         let active = self.active;
         let Some(tab) = self.tabs.get_mut(active) else {
             return;
         };
-        tab.target = (tab.target - pixels).clamp(0.0, tab.max_offset());
+        if let Some(layout) = &tab.live_layout {
+            tab.target_x = (tab.target_x - dx).clamp(0.0, layout.max_x);
+        }
+        tab.target = (tab.target - dy).clamp(0.0, tab.max_offset());
         self.start_scrolling(cx);
     }
 
@@ -342,16 +371,13 @@ impl ReaderView {
             cx.stop_propagation();
             return;
         }
-        let pixels = match event.delta {
-            ScrollDelta::Pixels(delta) => delta.y.as_f32(),
-            ScrollDelta::Lines(lines) => lines.y * WHEEL_LINE,
-        };
+        let (dx, dy) = wheel_pixels(event.delta, event.modifiers.shift);
         self.scroll_tau = if event.delta.precise() {
             TRACKPAD_TAU
         } else {
             WHEEL_TAU
         };
-        self.scroll_by(pixels, cx);
+        self.scroll_by(dx, dy, cx);
         cx.stop_propagation();
     }
 
@@ -374,34 +400,20 @@ impl ReaderView {
             .clamp(0.000_5, MAX_FRAME_SECS);
         self.last_tick = Some(now);
 
-        // Dragging a selection near the top or bottom edge scrolls the page
-        // and keeps extending the selection under the pointer.
+        // Drag positions are window-relative, while scrolling uses canvas edges.
         if self.selecting
-            && let Some((_, py)) = self.drag_pointer
+            && let Some((x, y)) = self.drag_pointer
         {
-            let height = self.viewport_h;
-            if height > 0.0 {
-                let mut delta = 0.0;
-                if py < AUTO_SCROLL_EDGE {
-                    let amount = ((AUTO_SCROLL_EDGE - py) / AUTO_SCROLL_EDGE).clamp(0.0, 1.5);
-                    delta = -AUTO_SCROLL_SPEED * dt * amount;
-                } else if py > height - AUTO_SCROLL_EDGE {
-                    let amount =
-                        ((py - (height - AUTO_SCROLL_EDGE)) / AUTO_SCROLL_EDGE).clamp(0.0, 1.5);
-                    delta = AUTO_SCROLL_SPEED * dt * amount;
+            let dx = selection_scroll(x - self.rail_effective_width(), self.viewport_w, dt);
+            let dy = selection_scroll(y - self.chrome_top(), self.viewport_h, dt);
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                let before = (tab.target_x, tab.target);
+                if let Some(layout) = &tab.live_layout {
+                    tab.target_x = (tab.target_x + dx).clamp(0.0, layout.max_x);
                 }
-                if delta != 0.0 {
-                    let active = self.active;
-                    if let Some(tab) = self.tabs.get_mut(active) {
-                        let before = tab.target;
-                        tab.target = (tab.target + delta).clamp(0.0, tab.max_offset());
-                        if (tab.target - before).abs() > 0.0001
-                            || (tab.offset - tab.target).abs() > MIN_STEP
-                        {
-                            self.scrolling = true;
-                            self.last_tick = Some(now);
-                        }
-                    }
+                tab.target = (tab.target + dy).clamp(0.0, tab.max_offset());
+                if before != (tab.target_x, tab.target) {
+                    self.scrolling = true;
                 }
             }
         }
@@ -532,11 +544,15 @@ impl ReaderView {
                 return false;
             };
             let remaining = tab.target - tab.offset;
-            if remaining.abs() < MIN_STEP || snap {
+            let remaining_x = tab.target_x - tab.offset_x;
+            if remaining.abs().max(remaining_x.abs()) < MIN_STEP || snap {
+                tab.offset_x = tab.target_x;
                 tab.offset = tab.target;
                 true
             } else {
-                tab.offset += remaining * (1.0 - (-dt / self.scroll_tau).exp());
+                let ease = 1.0 - (-dt / self.scroll_tau).exp();
+                tab.offset += remaining * ease;
+                tab.offset_x += remaining_x * ease;
                 false
             }
         };
@@ -834,35 +850,45 @@ impl ReaderView {
         }
     }
 
-    pub(super) fn scrollbar_press(
+    fn scrollbar_pointer(&self, axis: ScrollAxis, position: Point<Pixels>) -> f32 {
+        match axis {
+            ScrollAxis::Horizontal => position.x.as_f32() - self.rail_effective_width(),
+            ScrollAxis::Vertical => position.y.as_f32() - self.chrome_top(),
+        }
+    }
+
+    fn scrollbar_press(
         &mut self,
+        axis: ScrollAxis,
         event: &MouseDownEvent,
-        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (width, height) = (self.viewport_w, self.viewport_h);
-        self.settle_zoom(width, height);
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
-        let Some(metrics) = scrollbar_metrics(tab) else {
-            return;
-        };
-        let y = event.position.y.as_f32() - self.chrome_top();
-        if y >= metrics.thumb_y && y <= metrics.thumb_y + metrics.thumb_h {
-            self.scrollbar.grab = Some(y - metrics.thumb_y);
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-        let Some(offset) = scrollbar_offset(tab, y, metrics.thumb_h * 0.5) else {
-            return;
-        };
-        let tab = &mut self.tabs[self.active];
-        tab.jump_to(offset);
-        self.scrollbar.grab = Some(metrics.thumb_h * 0.5);
         cx.stop_propagation();
-        self.start_scrolling(cx);
+        self.settle_zoom(self.viewport_w, self.viewport_h);
+        let Some(metrics) = self.tabs.get(self.active).and_then(|tab| axis.metrics(tab)) else {
+            return;
+        };
+        let pointer = self.scrollbar_pointer(axis, event.position);
+        let inside = pointer - metrics.thumb_start;
+        let grab = if (0.0..=metrics.thumb_len).contains(&inside) {
+            inside
+        } else {
+            metrics.thumb_len * 0.5
+        };
+        self.scrollbar.grab = Some((axis, grab));
+        self.move_scrollbar(axis, metrics.offset(pointer, grab), cx);
+    }
+
+    fn move_scrollbar(&mut self, axis: ScrollAxis, offset: f32, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[self.active];
+        match axis {
+            ScrollAxis::Horizontal => tab.offset_x = offset,
+            ScrollAxis::Vertical => tab.offset = offset,
+        }
+        tab.target = tab.offset;
+        tab.target_x = tab.offset_x;
+        self.scrolling = false;
+        cx.notify();
     }
 
     pub(super) fn scrollbar_drag(
@@ -871,7 +897,7 @@ impl ReaderView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(grab) = self.scrollbar.grab else {
+        let Some((axis, grab)) = self.scrollbar.grab else {
             return;
         };
         if event.pressed_button != Some(MouseButton::Left) {
@@ -879,50 +905,61 @@ impl ReaderView {
             cx.notify();
             return;
         }
-        let (width, height) = (self.viewport_w, self.viewport_h);
-        self.settle_zoom(width, height);
-        let active = self.active;
-        let chrome_top = self.chrome_top();
-        let Some(tab) = self.tabs.get_mut(active) else {
+        self.settle_zoom(self.viewport_w, self.viewport_h);
+        let Some(metrics) = self.tabs.get(self.active).and_then(|tab| axis.metrics(tab)) else {
             return;
         };
-        let y = event.position.y.as_f32() - chrome_top;
-        let Some(offset) = scrollbar_offset(tab, y, grab) else {
-            return;
-        };
-        tab.offset = offset;
-        tab.target = offset;
-        self.scrolling = false;
-        cx.notify();
+        let pointer = self.scrollbar_pointer(axis, event.position);
+        self.move_scrollbar(axis, metrics.offset(pointer, grab), cx);
     }
 
-    fn scrollbar(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn scrollbar(&self, axis: ScrollAxis, theme: Theme, cx: &Context<Self>) -> Option<AnyElement> {
         let tab = self.tabs.get(self.active)?;
-        let metrics = scrollbar_metrics(tab)?;
+        let metrics = axis.metrics(tab)?;
         let lit = self.scrollbar.lit;
         let width = SCROLLBAR_THUMB_W + (SCROLLBAR_THUMB_W_ACTIVE - SCROLLBAR_THUMB_W) * lit;
         let opacity = SCROLLBAR_REST_OPACITY + (1.0 - SCROLLBAR_REST_OPACITY) * lit;
+        let inset = px((SCROLLBAR_HIT_W - width) * 0.5);
+        let start = px(metrics.thumb_start);
+        let len = px(metrics.thumb_len);
+        let track = div().absolute().bottom_0();
+        let thumb = div()
+            .absolute()
+            .rounded_full()
+            .bg(theme.muted)
+            .opacity(opacity);
+        let (track, thumb) = match axis {
+            ScrollAxis::Vertical => (
+                track
+                    .id("scrollbar")
+                    .top_0()
+                    .right_0()
+                    .w(px(SCROLLBAR_HIT_W)),
+                thumb.top(start).left(inset).w(px(width)).h(len),
+            ),
+            ScrollAxis::Horizontal => (
+                track
+                    .id("horizontal-scrollbar")
+                    .left_0()
+                    .right(px(if tab.max_offset() > 1.0 {
+                        SCROLLBAR_HIT_W
+                    } else {
+                        0.0
+                    }))
+                    .h(px(SCROLLBAR_HIT_W)),
+                thumb.left(start).top(inset).h(px(width)).w(len),
+            ),
+        };
         Some(
-            div()
-                .id("scrollbar")
-                .absolute()
-                .top_0()
-                .right_0()
-                .bottom_0()
-                .w(px(SCROLLBAR_HIT_W))
+            track
                 .on_hover(cx.listener(Self::scrollbar_hover))
-                .on_mouse_down(MouseButton::Left, cx.listener(Self::scrollbar_press))
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(metrics.thumb_y))
-                        .left(px((SCROLLBAR_HIT_W - width) * 0.5))
-                        .w(px(width))
-                        .h(px(metrics.thumb_h))
-                        .rounded_full()
-                        .bg(theme.muted)
-                        .opacity(opacity),
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event, _, cx| {
+                        this.scrollbar_press(axis, event, cx);
+                    }),
                 )
+                .child(thumb)
                 .into_any_element(),
         )
     }
@@ -984,25 +1021,12 @@ impl ReaderView {
                         .page_rect(page)
                         .or_else(|| layout.pages.last().copied());
                     if let (Some(op), Some(np)) = (old_page, new_page) {
-                        let fraction = if op.height > 0.0 {
-                            (old_centre - op.top) / op.height
-                        } else {
-                            0.0
-                        };
-                        let target = np.top + fraction * np.height - height * 0.5;
-                        tab.offset = target;
-                        tab.target = target;
+                        let fy = (old_centre - op.top) / op.height.max(1.0);
+                        tab.offset = np.top + fy * np.height - height * 0.5;
+                        tab.target = tab.offset;
+                        tab.offset_x = resized_column(&old, &layout, page, tab.offset_x);
+                        tab.target_x = tab.offset_x;
                     }
-                    let target_x = if layout.max_x > 0.001 {
-                        let fraction =
-                            (tab.offset_x + old.viewport_w * 0.5) / old.viewport_w.max(1.0);
-                        (fraction * layout.viewport_w - layout.viewport_w * 0.5)
-                            .clamp(0.0, layout.max_x)
-                    } else {
-                        0.0
-                    };
-                    tab.offset_x = target_x;
-                    tab.target_x = target_x;
                 }
             }
             let max = (layout.total_h - height).max(0.0);
@@ -1019,7 +1043,6 @@ impl ReaderView {
             }
             layout
         };
-        self.rail_view = height;
 
         self.schedule_tiles(active, &layout, dpr);
         // Keep frames coming while a zoom transition runs or the raster
@@ -1360,11 +1383,10 @@ impl ReaderView {
             window.request_animation_frame();
         }
 
-        let indicator = if self.fullscreen || self.focus_mode {
-            None
-        } else {
-            self.scrollbar(theme, cx)
-        };
+        let indicators = [ScrollAxis::Vertical, ScrollAxis::Horizontal]
+            .into_iter()
+            .filter(|_| !self.fullscreen && !self.focus_mode)
+            .filter_map(|axis| self.scrollbar(axis, theme, cx));
 
         div()
             .relative()
@@ -1388,7 +1410,7 @@ impl ReaderView {
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
                     .children(pages),
             )
-            .children(indicator)
+            .children(indicators)
             .into_any_element()
     }
 }
@@ -1542,4 +1564,56 @@ fn tile_geometry(
         height += 1.0;
     }
     Some((left, top, width, height))
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::{
+        AUTO_SCROLL_SPEED, PageLayout, SCROLLBAR_HIT_W, ScrollMetrics, WHEEL_LINE, resized_column,
+        selection_scroll, wheel_pixels,
+    };
+    use gpui::{Point, ScrollDelta, px};
+
+    #[test]
+    fn selection_scroll_uses_both_canvas_edges_and_caps_speed() {
+        assert_eq!(selection_scroll(200.0, 400.0, 1.0), 0.0);
+        assert_eq!(selection_scroll(0.0, 400.0, 1.0), -AUTO_SCROLL_SPEED);
+        assert_eq!(selection_scroll(400.0, 400.0, 1.0), AUTO_SCROLL_SPEED);
+        assert_eq!(selection_scroll(900.0, 400.0, 1.0), 1.5 * AUTO_SCROLL_SPEED);
+        assert_eq!(selection_scroll(10.0, 20.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn wheel_preserves_both_axes_and_maps_shift_once() {
+        let lines = |x, y| ScrollDelta::Lines(Point { x, y });
+        assert_eq!(wheel_pixels(lines(-1.0, 0.0), true), (-WHEEL_LINE, 0.0));
+        assert_eq!(wheel_pixels(lines(0.0, -1.0), true), (-WHEEL_LINE, 0.0));
+        assert_eq!(wheel_pixels(lines(0.0, 1.0), false), (0.0, WHEEL_LINE));
+        let diagonal = ScrollDelta::Pixels(Point {
+            x: px(-10.5),
+            y: px(3.5),
+        });
+        assert_eq!(wheel_pixels(diagonal, false), (-10.5, 3.5));
+    }
+
+    #[test]
+    fn scrollbar_drag_round_trips_and_clamps_at_both_edges() {
+        let bar = ScrollMetrics::new(800.0, 1200.0, 300.0, SCROLLBAR_HIT_W).unwrap();
+        let grab = bar.thumb_len * 0.3;
+        assert!((bar.offset(bar.thumb_start + grab, grab) - 300.0).abs() < 0.001);
+        assert_eq!(bar.offset(-30.0, grab), 0.0);
+        assert_eq!(bar.offset(900.0, grab), 1200.0);
+        assert!(ScrollMetrics::new(800.0, 0.0, 0.0, 0.0).is_none());
+        assert!(ScrollMetrics::new(32.0, 500.0, 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn resizing_preserves_the_column_at_the_viewport_centre() {
+        let layout = |width| PageLayout::compute(&[(1200.0, 800.0)], 1.0, width, 600.0);
+        let wide = layout(900.0);
+        let narrow = layout(600.0);
+        let x = resized_column(&wide, &narrow, 0, 100.0);
+        assert!((x - 250.0).abs() < 0.001);
+        assert_eq!(resized_column(&narrow, &layout(1500.0), 0, x), 0.0);
+    }
 }

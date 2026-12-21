@@ -50,6 +50,15 @@ impl ReaderView {
 impl Render for ReaderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reduce_motion = cx.reduce_motion();
+        // An abandoned draft must not mask the live page or zoom value.
+        if self.pill_edit.is_some() && !self.pill_focus.is_focused(window) {
+            self.pill_edit = None;
+            self.pill_fresh = false;
+        }
+        if self.zoom_edit.is_some() && !self.zoom_focus.is_focused(window) {
+            self.zoom_edit = None;
+            self.zoom_fresh = false;
+        }
         self.track_transitions();
         let resolved = Theme::resolve(self.theme_kind, cx.window_appearance());
         // Keep the taskbar/Alt-Tab icon painted in the palette's accent.

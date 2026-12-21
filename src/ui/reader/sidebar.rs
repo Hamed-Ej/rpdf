@@ -6,6 +6,22 @@
 use super::icons::Icon;
 use super::*;
 
+/// Move one selectable row, skipping outline headings without destinations.
+fn step_row(
+    current: Option<usize>,
+    count: usize,
+    delta: isize,
+    selectable: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let current = current.filter(|&i| i < count && selectable(i));
+    let next = if delta < 0 {
+        (0..current.unwrap_or(count)).rev().find(|&i| selectable(i))
+    } else {
+        (current.map_or(0, |i| i + 1)..count).find(|&i| selectable(i))
+    };
+    next.or(current)
+}
+
 impl ReaderView {
     /// The sidebar element, or `None` when closed / no document is open.
     pub(super) fn sidebar(
@@ -18,8 +34,9 @@ impl ReaderView {
             return None;
         }
         let width = self.rail_effective_width();
-        let height =
-            (window.bounds().size.height.as_f32() - CHROME_TOP_H - theme::STATUSBAR_H).max(120.0);
+        // Only the body below the fixed mode switcher can scroll.
+        let header = theme::SIDEBAR_TILE_H + 2.0 * theme::SPACE_2 + 1.0;
+        let height = (self.canvas_size(window).1 - header).max(1.0);
         self.rail_view = height;
 
         let header = self.sidebar_header(theme, cx);
@@ -98,7 +115,10 @@ impl ReaderView {
                         this.hover(move |style| style.bg(theme.hover))
                     })
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_sidebar_tab(tab, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_sidebar_tab(tab, cx);
+                        window.focus(&this.rail_focus, cx);
+                    }))
                     .child(
                         div()
                             .opacity(if active { 1.0 } else { 0.72 })
@@ -181,12 +201,16 @@ impl ReaderView {
         let Some(&top) = layout.tops.get(index) else {
             return;
         };
-        let bottom = top + layout.heights[index];
+        self.reveal_row(top, layout.heights[index], layout.total);
+    }
+
+    fn reveal_row(&mut self, top: f32, row_height: f32, total: f32) {
+        let bottom = top + row_height;
         let view = self.rail_view;
         if view <= 0.0 {
             return;
         }
-        let max = (layout.total - view).max(0.0);
+        let max = (total - view).max(0.0);
         if top < self.rail_target {
             self.rail_target = (top - RAIL_TOP).max(0.0);
         } else if bottom > self.rail_target + view {
@@ -284,6 +308,7 @@ impl ReaderView {
                             .items_center()
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                window.focus(&this.rail_focus, cx);
                                 this.rail_selection = Some(index);
                                 this.scroll_to_page(index, window, cx);
                                 cx.notify();
@@ -365,7 +390,7 @@ impl ReaderView {
         let max = (total - height).max(0.0);
         let progress = (total > height).then(|| {
             let track_h = (height - RAIL_TOP - RAIL_BOTTOM).max(1.0);
-            let thumb_h = (height * height / total).clamp(24.0, track_h);
+            let thumb_h = (height * track_h / total).clamp(24.0_f32.min(track_h), track_h);
             let ratio = (offset / max).clamp(0.0, 1.0);
             (thumb_h, RAIL_TOP + ratio * (track_h - thumb_h))
         });
@@ -463,7 +488,7 @@ impl ReaderView {
                 } else {
                     FontWeight::NORMAL
                 });
-            if is_current {
+            if self.rail_selection.map_or(is_current, |i| i == index) {
                 row = row.bg(theme.accent_soft);
             }
             if clickable {
@@ -472,6 +497,7 @@ impl ReaderView {
                     .cursor_pointer()
                     .hover(move |style| style.bg(theme.hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.rail_selection = Some(index);
                         this.navigate_to(target, window, cx);
                     }));
             }
@@ -602,12 +628,16 @@ impl ReaderView {
                     .px(px(theme::SPACE_3))
                     .rounded(px(theme::RADIUS_CONTROL))
                     .mx(px(theme::SPACE_1))
-                    .when(is_current, |this| this.bg(theme.accent_soft))
+                    .when(
+                        self.rail_selection.map_or(is_current, |i| i == index),
+                        |this| this.bg(theme.accent_soft),
+                    )
                     .text_size(px(theme::TEXT_LABEL))
                     .text_color(if is_current { theme.accent } else { theme.ink })
                     .cursor_pointer()
                     .hover(move |style| style.bg(theme.hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.rail_selection = Some(index);
                         this.navigate_to(page, window, cx);
                     }))
                     .child(
@@ -641,6 +671,7 @@ impl ReaderView {
                                     b.path == path.as_str() && b.page == page_one_based
                                 }) {
                                     this.bookmarks.remove(at);
+                                    this.rail_selection = None;
                                 }
                                 this.persist_state();
                                 cx.notify();
@@ -728,17 +759,12 @@ impl ReaderView {
         self.rail_offset = self.rail_offset.clamp(0.0, max);
         let offset = self.rail_offset;
 
-        // Keep the current hit visible while stepping.
-        if let Some(current) = current_hit {
-            let row_top = spacing + current as f32 * SEARCH_ROW_H;
-            let row_bottom = row_top + SEARCH_ROW_H;
-            if row_top < self.rail_target {
-                self.rail_target = (row_top - RAIL_TOP).max(0.0);
-                self.rail_scrolling = true;
-            } else if row_bottom > self.rail_target + height {
-                self.rail_target = (row_bottom - height + RAIL_BOTTOM.min(24.0)).min(max);
-                self.rail_scrolling = true;
-            }
+        // Follow a new result once, then allow the user to browse other rows.
+        if self.search.revealed_row != current_hit
+            && let Some(current) = current_hit
+        {
+            self.search.revealed_row = current_hit;
+            self.reveal_row(spacing + current as f32 * SEARCH_ROW_H, SEARCH_ROW_H, total);
         }
 
         let first = ((offset - spacing) / SEARCH_ROW_H).floor().max(0.0) as usize;
@@ -848,15 +874,49 @@ impl ReaderView {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        let count = tab.doc.page_count();
-        if count == 0 {
-            return;
+        let current = self.rail_selection;
+        match self.sidebar_tab {
+            SidebarTab::Pages => {
+                let layout = tab.rail.clone();
+                let next = step_row(
+                    current.or(Some(tab.page)),
+                    tab.doc.page_count(),
+                    delta,
+                    |_| true,
+                );
+                self.rail_selection = next;
+                if let Some(index) = next {
+                    self.reveal_index(index, &layout);
+                }
+            }
+            SidebarTab::Search => {
+                self.search_step(delta, cx);
+                return;
+            }
+            SidebarTab::Outline | SidebarTab::Bookmarks => {
+                let (next, height) = if self.sidebar_tab == SidebarTab::Outline {
+                    let rows = tab.doc.outline();
+                    let current =
+                        current.or_else(|| rows.iter().position(|row| row.page == Some(tab.page)));
+                    (
+                        step_row(current, rows.len(), delta, |i| rows[i].page.is_some()),
+                        OUTLINE_ROW_H,
+                    )
+                } else {
+                    let rows = self.active_bookmarks();
+                    let current =
+                        current.or_else(|| rows.iter().position(|row| row.page == tab.page + 1));
+                    (
+                        step_row(current, rows.len(), delta, |_| true),
+                        BOOKMARK_ROW_H,
+                    )
+                };
+                self.rail_selection = next;
+                if let Some(index) = next {
+                    self.reveal_row(RAIL_TOP + index as f32 * height, height, self.rail_content);
+                }
+            }
         }
-        let current = self.rail_selection.unwrap_or(tab.page);
-        let next = (current as isize + delta).clamp(0, count as isize - 1) as usize;
-        self.rail_selection = Some(next);
-        let layout = self.tabs[self.active].rail.clone();
-        self.reveal_index(next, &layout);
         cx.notify();
     }
 
@@ -881,10 +941,22 @@ impl ReaderView {
                 }
             }
             SidebarTab::Outline | SidebarTab::Bookmarks => {
-                // Keyboard activation follows the current page's entry when
-                // the mode has no selection model.
-                let page = self.tabs.get(self.active).map(|t| t.page).unwrap_or(0);
-                self.navigate_to(page, window, cx);
+                let Some(row) = self.rail_selection else {
+                    return;
+                };
+                let target = if self.sidebar_tab == SidebarTab::Outline {
+                    self.tabs
+                        .get(self.active)
+                        .and_then(|tab| tab.doc.outline().get(row))
+                        .and_then(|entry| entry.page)
+                } else {
+                    self.active_bookmarks()
+                        .get(row)
+                        .map(|b| b.page.saturating_sub(1))
+                };
+                if let Some(page) = target {
+                    self.navigate_to(page, window, cx);
+                }
             }
             SidebarTab::Search => {
                 if let Some(hit) = self
@@ -927,7 +999,9 @@ fn split_snippet(text: &str, start: usize, end: usize, theme: Theme) -> (AnyElem
     if !before.is_empty() {
         line1 = line1.child(
             div()
-                .flex_none()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .truncate()
                 .whitespace_nowrap()
                 .text_color(theme.ink)
                 .child(before.to_string()),
@@ -969,4 +1043,20 @@ fn split_snippet(text: &str, start: usize, end: usize, theme: Theme) -> (AnyElem
                 .child(""),
         );
     (line1.into_any_element(), line2.into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step_row;
+
+    #[test]
+    fn keyboard_skips_headings_and_stops_at_list_edges() {
+        let enabled = |i| i == 1 || i == 3;
+        assert_eq!(step_row(None, 4, 1, enabled), Some(1));
+        assert_eq!(step_row(Some(1), 4, 1, enabled), Some(3));
+        assert_eq!(step_row(Some(3), 4, 1, enabled), Some(3));
+        assert_eq!(step_row(Some(3), 4, -1, enabled), Some(1));
+        assert_eq!(step_row(None, 0, -1, enabled), None);
+        assert_eq!(step_row(Some(99), 2, -1, enabled), Some(1));
+    }
 }

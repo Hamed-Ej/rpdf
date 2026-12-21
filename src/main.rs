@@ -13,6 +13,7 @@ mod state;
 mod text;
 mod theme;
 mod ui;
+mod update;
 
 fn main() {
     app::run();

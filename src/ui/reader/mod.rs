@@ -19,6 +19,7 @@ use crate::ui::layout::{
     MAX_SCALE, MIN_SCALE, PageLayout, ZoomMode, chrome_top_h, fit_scale, page_viewport,
     zoom_anchor_offsets,
 };
+use crate::update::{self, Status as UpdateStatus};
 
 mod canvas;
 mod chrome;
@@ -32,6 +33,8 @@ mod sidebar;
 mod statusbar;
 mod titlebar;
 mod toolbar;
+#[cfg(feature = "visual-tests")]
+mod visual_test;
 
 actions!(
     rpdf,
@@ -248,6 +251,7 @@ struct SearchState {
     select_all: bool,
     options: SearchOptions,
     hits: Vec<SearchHit>,
+    revealed_row: Option<usize>,
     current: Option<usize>,
     tab_id: u64,
     scanned_query: String,
@@ -854,16 +858,22 @@ impl Tab {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ScrollAxis {
+    Horizontal,
+    Vertical,
+}
+
 struct ScrollMetrics {
-    track_y: f32,
-    track_h: f32,
-    thumb_y: f32,
-    thumb_h: f32,
+    thumb_start: f32,
+    thumb_len: f32,
+    travel: f32,
+    max_offset: f32,
 }
 
 #[derive(Default)]
 struct Scrollbar {
-    grab: Option<f32>,
+    grab: Option<(ScrollAxis, f32)>,
     hovered: bool,
     lit: f32,
 }
@@ -949,6 +959,7 @@ fn rail_layout_for(sizes: &[(f32, f32)]) -> RailLayout {
 }
 
 pub struct ReaderView {
+    update_status: UpdateStatus,
     focus_handle: FocusHandle,
     tabs: Vec<Tab>,
     active: usize,
@@ -1111,6 +1122,7 @@ impl ReaderView {
 
         let saved = state::load();
         let mut this = Self {
+            update_status: UpdateStatus::Idle,
             focus_handle: cx.focus_handle(),
             tabs: Vec::new(),
             active: 0,
@@ -1196,6 +1208,21 @@ impl ReaderView {
         }
         this.persist_state();
 
+        if update::AUTOMATIC {
+            this.check_updates(cx);
+            cx.spawn(async move |view, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(6 * 60 * 60))
+                        .await;
+                    if view.update(cx, |this, cx| this.check_updates(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
         cx.on_app_quit(|this, _cx| {
             this.persist_state();
             async {}
@@ -1203,6 +1230,30 @@ impl ReaderView {
         .detach();
 
         this
+    }
+
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_status,
+            UpdateStatus::Checking | UpdateStatus::Installed(_)
+        ) {
+            return;
+        }
+        self.update_status = UpdateStatus::Checking;
+        cx.notify();
+        let task = cx.background_executor().spawn(async { update::check() });
+        cx.spawn(async move |view, cx| {
+            let status = task.await.unwrap_or_else(|error| {
+                eprintln!("rpdf update: {error:#}");
+                UpdateStatus::Failed
+            });
+            view.update(cx, |this, cx| {
+                this.update_status = status;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
@@ -1444,6 +1495,9 @@ impl ReaderView {
             self.bookmarks.push(Bookmark { path, page });
             self.bookmarks.sort_by_key(|b| b.page);
         }
+        if self.sidebar_tab == SidebarTab::Bookmarks {
+            self.rail_selection = None;
+        }
         self.persist_state();
         cx.notify();
     }
@@ -1603,7 +1657,7 @@ impl ReaderView {
         self.tabs.push(tab);
         self.spawn_pump(id, cx);
         self.active = 0;
-        self.rail_selection = (count > 0).then_some(page);
+        self.rail_selection = (count > 0 && self.sidebar_tab == SidebarTab::Pages).then_some(page);
         self.error = None;
         cx.notify();
     }
@@ -1638,33 +1692,40 @@ impl ReaderView {
                 self.next_id += 1;
                 self.tabs.push(Tab::new(id, doc));
                 self.spawn_pump(id, cx);
-                self.active = self.tabs.len() - 1;
                 self.error = None;
+                self.activate_tab(self.tabs.len() - 1, cx);
+                return;
             }
             Err(err) => self.error = Some(format!("{err:#}").into()),
         }
-        self.search_refresh_for_active(true, cx);
-        self.persist_state();
         cx.notify();
     }
 
     fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index >= self.tabs.len() {
-            return;
+        if index != self.active && index < self.tabs.len() {
+            self.activate_tab(index, cx);
         }
-        if let Some(previous) = self.tabs.get_mut(self.active) {
+    }
+
+    fn activate_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index != self.active
+            && let Some(previous) = self.tabs.get_mut(self.active)
+        {
             let dropped = previous.pool.set_wanted(&HashSet::new());
             for identity in dropped {
                 previous.in_flight.remove(&identity);
             }
         }
         self.active = index;
+        self.tab_scroll.scroll_to_item(index);
         let tab = &mut self.tabs[index];
         tab.offset = tab.target;
         tab.offset_x = tab.target_x;
         let page = tab.page;
+        self.scrollbar = Scrollbar::default();
+        self.scrolling = false;
         self.rail_page = None;
-        self.rail_selection = Some(page);
+        self.rail_selection = (self.sidebar_tab == SidebarTab::Pages).then_some(page);
         self.rail_offset = 0.0;
         self.rail_target = 0.0;
         self.rail_scrolling = false;
@@ -1688,6 +1749,7 @@ impl ReaderView {
         if index >= self.tabs.len() {
             return;
         }
+        let closing_active = self.active == index;
         let mut removed = self.tabs.remove(index);
         for image in removed.pending_drop.drain(..) {
             self.gpu_drops.push(image);
@@ -1698,21 +1760,34 @@ impl ReaderView {
         for (_, entry) in removed.highlight_masks.drain() {
             self.gpu_drops.push(entry.value.image);
         }
-        if self.tabs.is_empty() {
-            self.active = 0;
-            self.rail_open = false;
-            self.rail_anim = None;
-            self.rail_selection = None;
-            self.rail_page = None;
-            self.reset_search();
-        } else if self.active > index || self.active == self.tabs.len() {
-            self.active = self.active.saturating_sub(1);
-            self.rail_page = None;
+        self.hovered_tab = None;
+        if !closing_active {
+            // Keep the same document, search result and sidebar position.
+            if index < self.active {
+                self.active -= 1;
+            }
+            self.tab_scroll.scroll_to_item(self.active);
+            cx.notify();
+            return;
         }
+        if !self.tabs.is_empty() {
+            self.activate_tab(index.min(self.tabs.len() - 1), cx);
+            return;
+        }
+        self.active = 0;
+        self.rail_open = false;
+        self.rail_anim = None;
+        self.rail_selection = None;
+        self.rail_page = None;
         self.selecting = false;
         self.drag_pointer = None;
         self.hover_link = None;
-        self.search_refresh_for_active(true, cx);
+        self.pill_edit = None;
+        self.zoom_edit = None;
+        self.reset_search();
+        if self.sidebar_tab == SidebarTab::Search {
+            self.sidebar_tab = SidebarTab::Pages;
+        }
         self.persist_state();
         cx.notify();
     }
@@ -1795,34 +1870,45 @@ fn union_rect(rects: &[[f32; 4]]) -> Option<[f32; 4]> {
     Some(out)
 }
 
-/// Scrollbar geometry for the active tab, in canvas coordinates.
-fn scrollbar_metrics(tab: &Tab) -> Option<ScrollMetrics> {
-    let view = tab.view_height;
-    let content = tab.content_height;
-    let max = content - view;
-    if max <= 1.0 || view <= 0.0 {
-        return None;
+impl ScrollMetrics {
+    fn new(view: f32, max_offset: f32, offset: f32, corner: f32) -> Option<Self> {
+        let track = view - 2.0 * SCROLLBAR_INSET - corner;
+        if max_offset <= 1.0 || track <= SCROLLBAR_MIN_THUMB {
+            return None;
+        }
+        let thumb_len = (track * view / (view + max_offset)).max(SCROLLBAR_MIN_THUMB);
+        let travel = track - thumb_len;
+        let thumb_start = SCROLLBAR_INSET + (offset / max_offset).clamp(0.0, 1.0) * travel;
+        Some(Self {
+            thumb_start,
+            thumb_len,
+            travel,
+            max_offset,
+        })
     }
-    let track_y = SCROLLBAR_INSET;
-    let track_h = (view - SCROLLBAR_INSET * 2.0).max(1.0);
-    let thumb_h = (view * view / content).clamp(SCROLLBAR_MIN_THUMB, track_h);
-    let ratio = (tab.offset / max).clamp(0.0, 1.0);
-    Some(ScrollMetrics {
-        track_y,
-        track_h,
-        thumb_y: track_y + ratio * (track_h - thumb_h),
-        thumb_h,
-    })
+
+    fn offset(&self, pointer: f32, grab: f32) -> f32 {
+        ((pointer - grab - SCROLLBAR_INSET) / self.travel).clamp(0.0, 1.0) * self.max_offset
+    }
 }
 
-fn scrollbar_offset(tab: &Tab, pointer_y: f32, grab: f32) -> Option<f32> {
-    let metrics = scrollbar_metrics(tab)?;
-    let travel = metrics.track_h - metrics.thumb_h;
-    if travel <= 0.0 {
-        return None;
+impl ScrollAxis {
+    fn metrics(self, tab: &Tab) -> Option<ScrollMetrics> {
+        match self {
+            Self::Vertical => {
+                ScrollMetrics::new(tab.view_height, tab.max_offset(), tab.offset, 0.0)
+            }
+            Self::Horizontal => {
+                let layout = tab.live_layout.as_ref()?;
+                let corner = if tab.max_offset() > 1.0 {
+                    SCROLLBAR_HIT_W
+                } else {
+                    0.0
+                };
+                ScrollMetrics::new(layout.viewport_w, layout.max_x, tab.offset_x, corner)
+            }
+        }
     }
-    let ratio = ((pointer_y - grab - metrics.track_y) / travel).clamp(0.0, 1.0);
-    Some(ratio * tab.max_offset())
 }
 
 #[cfg(test)]

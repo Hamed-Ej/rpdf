@@ -19,7 +19,11 @@ impl ReaderView {
     ) -> AnyElement {
         let window_w = window.bounds().size.width.as_f32();
         let compact = window_w < TOOLBAR_COMPACT_W;
-        let minimal = window_w < TOOLBAR_MINIMAL_W;
+        // Give the expanded search field room for its result controls before
+        // allocating spare space symmetrically around the pager.
+        let searching = self.search.open && !self.search.query.is_empty();
+        let minimal = window_w < TOOLBAR_MINIMAL_W || (searching && window_w < 1020.0);
+        let tight_search = searching && window_w < 860.0;
         let has_doc = !self.tabs.is_empty();
         let tab = self.tabs.get(self.active);
         let page = tab.map(|t| t.page).unwrap_or(0);
@@ -111,10 +115,12 @@ impl ReaderView {
                     Some("Ctrl D"),
                     theme,
                 ));
-            } else {
+            } else if !tight_search {
                 left = left.child(toolbar_divider(theme));
             }
-            left = left.child(self.highlight_control(theme, has_selection, highlighted, cx));
+            if !tight_search {
+                left = left.child(self.highlight_control(theme, has_selection, highlighted, cx));
+            }
         }
 
         // ----------------------------------------------------------- centre
@@ -217,6 +223,7 @@ impl ReaderView {
             .justify_end()
             .gap(px(theme::SPACE_3))
             .flex_1()
+            .when(searching && window_w < 1180.0, |right| right.flex_none())
             .min_w(px(0.0));
         if has_doc {
             if !minimal {
@@ -353,8 +360,7 @@ impl ReaderView {
     }
 
     /// Highlighter split control: marker toggle plus a colour swatch that
-    /// opens the highlighter colour dropdown. Shown at every toolbar width
-    /// (including compact and minimal) once a document is open.
+    /// opens the highlighter colour dropdown.
     fn highlight_control(
         &self,
         theme: Theme,
