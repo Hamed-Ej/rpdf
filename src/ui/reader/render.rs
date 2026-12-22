@@ -62,7 +62,12 @@ impl Render for ReaderView {
         {
             self.icon_key = Some(icon_key);
         }
-        let theme = match self.theme_anim {
+        if self.window_corners != Some(self.corner_style)
+            && crate::platform::set_window_corners(crate::app::WINDOW_TITLE, self.corner_style)
+        {
+            self.window_corners = Some(self.corner_style);
+        }
+        let mut theme = match self.theme_anim {
             Some(anim) if !self.reduce_motion => {
                 let t = anim.started.elapsed().as_secs_f32() / THEME_ANIM_SECS;
                 if t >= 1.0 {
@@ -77,6 +82,7 @@ impl Render for ReaderView {
                 resolved
             }
         };
+        theme.radii = self.corner_style;
         if self.window_bounds_subscription.is_none() {
             self.window_bounds_subscription =
                 Some(cx.observe_window_bounds(window, |this, window, cx| {

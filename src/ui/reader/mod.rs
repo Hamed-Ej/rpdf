@@ -963,6 +963,8 @@ pub struct ReaderView {
     last_saved: Option<SavedState>,
     /// User-selected application theme (Settings dialog).
     themes: theme::ThemePreferences,
+    /// Corner radius preset for controls, panels, and page cards.
+    corner_style: theme::CornerStyle,
     /// Settings dialog visibility.
     settings_open: bool,
     shortcuts: shortcuts::Bindings,
@@ -1009,6 +1011,8 @@ pub struct ReaderView {
     window_maximized: bool,
     /// Palette the installed window icon was painted for.
     icon_key: Option<(u32, u32)>,
+    /// Corner style last applied to the window frame.
+    window_corners: Option<theme::CornerStyle>,
     /// Repaints when Windows switches light/dark while `Appearance::System` is active.
     appearance_subscription: Option<Subscription>,
 }
@@ -1059,6 +1063,7 @@ impl ReaderView {
             highlight_rev: 0,
             last_saved: None,
             themes: saved.theme,
+            corner_style: saved.corner_style,
             settings_open: false,
             shortcuts,
             shortcut_editor: None,
@@ -1095,6 +1100,7 @@ impl ReaderView {
             window_bounds_subscription: None,
             window_maximized: false,
             icon_key: None,
+            window_corners: None,
             appearance_subscription: None,
         };
 
@@ -1309,6 +1315,7 @@ impl ReaderView {
             highlights: self.highlights.clone(),
             highlight_color: self.highlight_color,
             theme: self.themes,
+            corner_style: self.corner_style,
             shortcuts: self.shortcuts.overrides.clone(),
             ..SavedState::default()
         };

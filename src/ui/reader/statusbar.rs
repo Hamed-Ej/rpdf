@@ -122,7 +122,7 @@ impl ReaderView {
                 .gap(px(8.0))
                 .px(px(12.0))
                 .h(px(28.0))
-                .rounded_full()
+                .rounded(px(theme.radii.pill(14.0)))
                 .border_1()
                 .border_color(theme.hairline)
                 .bg(theme.statusbar)

@@ -61,6 +61,90 @@ pub const RADIUS_PANEL: f32 = 8.0;
 /// Corner radius of a rendered PDF page card.
 pub const RADIUS_PAGE: f32 = 3.0;
 
+/// Corner radius style for application chrome and page cards.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CornerStyle {
+    /// Original default rounded corners defined by rPDF.
+    #[default]
+    Rounded,
+    /// Slightly rounded corners (standardized to 3px across elements).
+    Soft,
+    /// Crisp 0px square corners.
+    Square,
+}
+
+impl CornerStyle {
+    pub const ALL: [Self; 3] = [Self::Rounded, Self::Soft, Self::Square];
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Rounded => "rounded",
+            Self::Soft => "soft",
+            Self::Square => "square",
+        }
+    }
+
+    /// Label shown in Settings and the command palette.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rounded => "Rounded",
+            Self::Soft => "Soft",
+            Self::Square => "Square",
+        }
+    }
+
+    /// Scale an arbitrary default corner radius for this style.
+    #[inline]
+    pub fn scale(self, base: f32) -> f32 {
+        match self {
+            Self::Rounded => base,
+            Self::Soft => base.min(3.0),
+            Self::Square => 0.0,
+        }
+    }
+
+    /// Corner radius for buttons, inputs, menu rows, and palette rows
+    /// (`RADIUS_CONTROL` = 6px in the Rounded style).
+    #[inline]
+    pub fn control(self) -> f32 {
+        self.scale(RADIUS_CONTROL)
+    }
+
+    /// Corner radius for menus, popovers, dialogs, and sidebar cards
+    /// (`RADIUS_PANEL` = 8px in the Rounded style).
+    #[inline]
+    pub fn panel(self) -> f32 {
+        self.scale(RADIUS_PANEL)
+    }
+
+    /// Corner radius of a rendered PDF page card.
+    #[inline]
+    pub fn page(self) -> f32 {
+        self.scale(RADIUS_PAGE)
+    }
+
+    /// Corner radius for small badges, key caps, and compact icon buttons.
+    #[inline]
+    pub fn small(self) -> f32 {
+        self.scale(4.0)
+    }
+
+    /// Corner radius for pill-shaped bars and badges.
+    #[inline]
+    pub fn pill(self, full: f32) -> f32 {
+        match self {
+            Self::Rounded => full,
+            Self::Soft => 3.0,
+            Self::Square => 0.0,
+        }
+    }
+}
+
 /// Semantic colors for the reader and its controls.
 ///
 /// Surfaces are opaque and layered (canvas → titlebar/toolbar/sidebar →
@@ -125,6 +209,8 @@ pub struct Theme {
     pub pdf_badge: Rgba,
     /// Close-button hover wash (system caption red).
     pub caption_close_hover: Rgba,
+    /// Active corner radius preset for controls, panels, and page cards.
+    pub radii: CornerStyle,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,6 +469,7 @@ impl Theme {
             danger: rgb(0xdc2626),
             pdf_badge: rgb(0xf26b12),
             caption_close_hover: rgb(0xe81123),
+            radii: CornerStyle::default(),
         }
     }
 
@@ -416,6 +503,7 @@ impl Theme {
             danger: rgb(0xf26d6d),
             pdf_badge: rgb(0xff7a1a),
             caption_close_hover: rgb(0xe81123),
+            radii: CornerStyle::default(),
         }
     }
 }
@@ -708,6 +796,7 @@ impl Theme {
             pdf_badge: p.accent,
             danger: p.danger,
             caption_close_hover: rgb(0xe81123),
+            radii: CornerStyle::default(),
         }
     }
 
@@ -743,6 +832,7 @@ impl Theme {
             pdf_badge: lerp_color(self.pdf_badge, other.pdf_badge, t),
             danger: lerp_color(self.danger, other.danger, t),
             caption_close_hover: lerp_color(self.caption_close_hover, other.caption_close_hover, t),
+            radii: other.radii,
         }
     }
 

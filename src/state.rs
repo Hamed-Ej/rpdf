@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::document::ReadingMode;
-use crate::theme::ThemePreferences;
+use crate::theme::{CornerStyle, ThemePreferences};
 
 /// How the saved zoom value should be interpreted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +183,9 @@ pub struct SavedState {
     /// App theme selection; omitted for the OS-following System default.
     #[serde(default, skip_serializing_if = "ThemePreferences::is_default")]
     pub theme: ThemePreferences,
+    /// Corner radius preset; omitted for the default Rounded style.
+    #[serde(default, skip_serializing_if = "CornerStyle::is_default")]
+    pub corner_style: CornerStyle,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub shortcuts: std::collections::BTreeMap<String, String>,
 }
@@ -207,6 +210,7 @@ impl Default for SavedState {
             highlights: Vec::new(),
             highlight_color: HighlightColor::default(),
             theme: ThemePreferences::default(),
+            corner_style: CornerStyle::default(),
             shortcuts: Default::default(),
         }
     }
@@ -338,6 +342,7 @@ mod tests {
             }],
             highlights: Vec::new(),
             highlight_color: HighlightColor::Yellow,
+            corner_style: CornerStyle::default(),
             shortcuts: Default::default(),
             theme: ThemePreferences {
                 mode: crate::theme::Appearance::Dark,
@@ -418,5 +423,26 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.highlight_color, HighlightColor::Yellow);
         assert_eq!(legacy.highlights[0].color, HighlightColor::Yellow);
+    }
+
+    #[test]
+    fn corner_style_round_trips_and_is_omitted_when_default() {
+        for style in CornerStyle::ALL {
+            let state = SavedState {
+                corner_style: style,
+                ..SavedState::default()
+            };
+            let json = serde_json::to_string(&state).unwrap();
+            if style.is_default() {
+                assert!(!json.contains("corner_style"));
+            } else {
+                assert!(json.contains(&format!(r#""corner_style":"{}""#, style.slug())));
+            }
+            let round: SavedState = serde_json::from_str(&json).unwrap();
+            assert_eq!(round.corner_style, style);
+        }
+        // Files written before the setting existed load with rounded corners.
+        let legacy: SavedState = serde_json::from_str(r#"{"path":"a.pdf","page":2}"#).unwrap();
+        assert_eq!(legacy.corner_style, CornerStyle::Rounded);
     }
 }

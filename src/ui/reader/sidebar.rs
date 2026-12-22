@@ -309,7 +309,7 @@ impl ReaderView {
                                     div()
                                         .w(px(thumb_w + 4.0))
                                         .h(px(thumb_w * thumb_h / THUMB_W + 4.0))
-                                        .rounded(px(8.0))
+                                        .rounded(px(theme.radii.panel()))
                                         .border_2()
                                         .border_color(if is_current || is_selected {
                                             theme.accent
@@ -342,7 +342,9 @@ impl ReaderView {
                                             .h(px(theme::THUMB_BADGE_H))
                                             .min_w(px(28.0))
                                             .px(px(8.0))
-                                            .rounded_full()
+                                            .rounded(px(theme
+                                                .radii
+                                                .pill(theme::THUMB_BADGE_H * 0.5)))
                                             .when(is_current, |this| {
                                                 this.bg(theme.accent_dim)
                                                     .text_color(theme.accent_text)
@@ -397,7 +399,7 @@ impl ReaderView {
                         .top(px(thumb_y))
                         .w(px(2.0))
                         .h(px(thumb_h))
-                        .rounded_full()
+                        .rounded(px(theme.radii.scale(1.0)))
                         .bg(theme.muted)
                         .opacity(0.4),
                 )
@@ -618,7 +620,7 @@ impl ReaderView {
                     .items_center()
                     .gap(px(theme::SPACE_2))
                     .px(px(theme::SPACE_3))
-                    .rounded(px(theme::RADIUS_CONTROL))
+                    .rounded(px(theme.radii.control()))
                     .mx(px(theme::SPACE_1))
                     .when(
                         self.rail_selection.map_or(is_current, |i| i == index),
@@ -648,7 +650,7 @@ impl ReaderView {
                             .justify_center()
                             .size(px(16.0))
                             .ml_auto()
-                            .rounded(px(4.0))
+                            .rounded(px(theme.radii.small()))
                             .text_color(theme.muted)
                             .cursor_pointer()
                             .hover(move |style| style.bg(theme.hover).text_color(theme.danger))
@@ -797,7 +799,7 @@ impl ReaderView {
                             .h_full()
                             .px(px(theme::SPACE_2))
                             .py(px(theme::SPACE_1))
-                            .rounded(px(theme::RADIUS_CONTROL))
+                            .rounded(px(theme.radii.control()))
                             .when(is_current, |this| this.bg(theme.accent_soft))
                             .cursor_pointer()
                             .hover(move |style| style.bg(theme.hover))
@@ -1004,7 +1006,7 @@ fn split_snippet(text: &str, start: usize, end: usize, theme: Theme) -> (AnyElem
             div()
                 .flex_none()
                 .whitespace_nowrap()
-                .rounded(px(2.0))
+                .rounded(px(theme.radii.scale(2.0)))
                 .bg(theme.search_hit_current)
                 .text_color(theme.ink)
                 .font_weight(FontWeight::MEDIUM)

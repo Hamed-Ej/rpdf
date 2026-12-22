@@ -11,6 +11,7 @@ enum Command {
     Mode(ReadingMode),
     Theme(ThemeKind),
     Appearance(theme::Appearance),
+    Corners(theme::CornerStyle),
     Zoom(u16),
 }
 
@@ -408,6 +409,14 @@ impl ReaderView {
                 Command::Appearance(mode),
             ));
         }
+        for style in theme::CornerStyle::ALL {
+            entries.push(Entry::new(
+                format!("Corners · {}", style.label()),
+                Icon::Book,
+                "",
+                Command::Corners(style),
+            ));
+        }
         entries
     }
 
@@ -439,6 +448,10 @@ impl ReaderView {
                 window,
                 cx,
             ),
+            Command::Corners(style) => {
+                self.corner_style = style;
+                self.persist_state();
+            }
             Command::Theme(kind) => {
                 let mut next = self.themes;
                 next.select(kind);
@@ -524,7 +537,7 @@ impl ReaderView {
                     .gap(px(10.0))
                     .h(px(34.0))
                     .px(px(10.0))
-                    .rounded(px(theme::RADIUS_CONTROL))
+                    .rounded(px(t.radii.control()))
                     .cursor_pointer()
                     .when(active, |d| d.bg(t.accent_dim).text_color(t.accent_text))
                     .when(!active, |d| d.hover(move |s| s.bg(t.hover)))
@@ -542,7 +555,7 @@ impl ReaderView {
                             .child(entry.label.clone()),
                     )
                     .when(!entry.hint.is_empty(), |row| {
-                        row.child(super::chrome::kbd(entry.hint.clone(), t.muted))
+                        row.child(super::chrome::kbd(entry.hint.clone(), t.muted, t.radii))
                     }),
             );
         }
@@ -583,7 +596,7 @@ impl ReaderView {
                                 d.child(div().text_color(t.muted).child(prompt))
                             }),
                     )
-                    .child(super::chrome::kbd("Esc", t.muted)),
+                    .child(super::chrome::kbd("Esc", t.muted, t.radii)),
             )
             .child(list)
             .child(

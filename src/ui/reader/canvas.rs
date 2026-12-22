@@ -926,7 +926,7 @@ impl ReaderView {
         let track = div().absolute().bottom_0();
         let thumb = div()
             .absolute()
-            .rounded_full()
+            .rounded(px(theme.radii.scale(width * 0.5)))
             .bg(theme.muted)
             .opacity(opacity);
         let (track, thumb) = match axis {
@@ -1355,7 +1355,7 @@ impl ReaderView {
                     .top(px(card_top))
                     .w(px(page.width))
                     .h(px(page.height))
-                    .rounded(px(theme::RADIUS_PAGE))
+                    .rounded(px(theme.radii.page()))
                     .overflow_hidden()
                     .bg(theme.paper)
                     .border_1()
