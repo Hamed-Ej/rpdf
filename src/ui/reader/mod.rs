@@ -963,6 +963,8 @@ pub struct ReaderView {
     last_saved: Option<SavedState>,
     /// User-selected application theme (Settings dialog).
     themes: theme::ThemePreferences,
+    /// Corner radius preset for controls, panels, and page cards.
+    corner_style: theme::CornerStyle,
     /// Settings dialog visibility.
     settings_open: bool,
     shortcuts: shortcuts::Bindings,
@@ -1059,6 +1061,7 @@ impl ReaderView {
             highlight_rev: 0,
             last_saved: None,
             themes: saved.theme,
+            corner_style: saved.corner_style,
             settings_open: false,
             shortcuts,
             shortcut_editor: None,
@@ -1309,6 +1312,7 @@ impl ReaderView {
             highlights: self.highlights.clone(),
             highlight_color: self.highlight_color,
             theme: self.themes,
+            corner_style: self.corner_style,
             shortcuts: self.shortcuts.overrides.clone(),
             ..SavedState::default()
         };

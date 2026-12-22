@@ -367,7 +367,7 @@ impl ReaderView {
                         .items_center()
                         .h_full()
                         .px(px(8.0))
-                        .rounded(px(theme::RADIUS_CONTROL))
+                        .rounded(px(t.radii.control()))
                         .cursor_pointer()
                         .when(recording, |d| {
                             d.bg(t.accent_dim).border_1().border_color(t.focus)
@@ -388,6 +388,7 @@ impl ReaderView {
                             } else {
                                 t.ink
                             },
+                            t.radii,
                         )),
                 )
                 .child(div().w(px(48.0)).when(changed, |d| {
@@ -412,7 +413,7 @@ impl ReaderView {
                         .items_center()
                         .gap(px(8.0))
                         .child(action.spec().1)
-                        .child(kbd(self.shortcuts.hint(key), t.ink))
+                        .child(kbd(self.shortcuts.hint(key), t.ink, t.radii))
                 };
                 div()
                     .flex()
@@ -420,7 +421,7 @@ impl ReaderView {
                     .p(px(8.0))
                     .gap(px(8.0))
                     .bg(t.surface)
-                    .rounded(px(theme::RADIUS_CONTROL))
+                    .rounded(px(t.radii.control()))
                     .child(
                         div()
                             .flex_1()
@@ -438,7 +439,7 @@ impl ReaderView {
                     .child(
                         div()
                             .id("overwrite-shortcut")
-                            .rounded(px(theme::RADIUS_CONTROL))
+                            .rounded(px(t.radii.control()))
                             .cursor_pointer()
                             .bg(t.accent)
                             .text_color(t.accent_ink)

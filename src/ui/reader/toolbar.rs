@@ -273,7 +273,7 @@ impl ReaderView {
             .h(px(theme::CONTROL_H))
             .w(px(34.0))
             .flex_none()
-            .rounded(px(theme::RADIUS_CONTROL))
+            .rounded(px(theme.radii.control()))
             .when(open, |this| this.bg(theme.accent_dim))
             .when(!open, |this| this.bg(theme.surface))
             .cursor_pointer()
@@ -296,7 +296,7 @@ impl ReaderView {
                 div()
                     .size(px(14.0))
                     .flex_none()
-                    .rounded(px(4.0))
+                    .rounded(px(theme.radii.small()))
                     .bg(theme::highlight_swatch(color))
                     .border_1()
                     .border_color(theme.hairline),
@@ -358,7 +358,7 @@ impl ReaderView {
                     .h(px(28.0))
                     .px(px(theme::SPACE_2))
                     .flex_none()
-                    .rounded(px(6.0))
+                    .rounded(px(theme.radii.control()))
                     .text_size(px(theme::TEXT_LABEL))
                     .text_color(if active { theme.accent_text } else { theme.ink })
                     .when(active, |this| this.bg(theme.accent_soft))
@@ -371,7 +371,7 @@ impl ReaderView {
                         div()
                             .size(px(16.0))
                             .flex_none()
-                            .rounded(px(5.0))
+                            .rounded(px(theme.radii.scale(5.0)))
                             .bg(theme::highlight_swatch(color))
                             .border_1()
                             .border_color(theme.hairline),
@@ -407,7 +407,7 @@ impl ReaderView {
             .h(px(theme::CONTROL_H))
             .w(px(64.0))
             .flex_none()
-            .rounded(px(theme::RADIUS_CONTROL))
+            .rounded(px(theme.radii.control()))
             .border_1()
             .border_color(if editing { theme.focus } else { theme.hairline })
             .bg(theme.titlebar)
@@ -468,7 +468,7 @@ impl ReaderView {
             .w(px(88.0))
             .flex_none()
             .px(px(theme::SPACE_2))
-            .rounded(px(theme::RADIUS_CONTROL))
+            .rounded(px(theme.radii.control()))
             .border_1()
             .border_color(if editing || open {
                 theme.focus
@@ -547,7 +547,7 @@ impl ReaderView {
                 .h(px(26.0))
                 .px(px(theme::SPACE_2))
                 .flex_none()
-                .rounded(px(6.0))
+                .rounded(px(theme.radii.control()))
                 .text_size(px(theme::TEXT_LABEL))
                 .text_color(if active { theme.accent_text } else { theme.ink })
                 .when(active, |this| this.bg(theme.accent_soft))
@@ -707,7 +707,7 @@ impl ReaderView {
                 .h(px(24.0))
                 .px(px(theme::SPACE_2))
                 .flex_none()
-                .rounded(px(6.0))
+                .rounded(px(theme.radii.control()))
                 .text_size(px(theme::TEXT_LABEL))
                 .text_color(if active { theme.accent_text } else { theme.ink })
                 .when(active, |this| this.bg(theme.accent_soft))
@@ -731,7 +731,7 @@ impl ReaderView {
                 )
                 .child(div().flex_1().child(label))
                 .when_some(shortcut, |this, sc| {
-                    this.child(super::chrome::kbd(sc, theme.muted))
+                    this.child(super::chrome::kbd(sc, theme.muted, theme.radii))
                 })
         };
 

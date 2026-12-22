@@ -53,7 +53,8 @@ impl Render for ReaderView {
             .as_ref()
             .and_then(palette::Palette::preview)
             .unwrap_or_else(|| self.themes.current(cx.window_appearance()));
-        let resolved = Theme::resolve(kind);
+        let mut resolved = Theme::resolve(kind);
+        resolved.radii = self.corner_style;
         // Keep the taskbar/Alt-Tab icon painted in the palette's accent.
         // The call reports success so a window that is not up yet is retried.
         let icon_key = resolved.icon_key();
@@ -62,7 +63,7 @@ impl Render for ReaderView {
         {
             self.icon_key = Some(icon_key);
         }
-        let theme = match self.theme_anim {
+        let mut theme = match self.theme_anim {
             Some(anim) if !self.reduce_motion => {
                 let t = anim.started.elapsed().as_secs_f32() / THEME_ANIM_SECS;
                 if t >= 1.0 {
@@ -77,6 +78,7 @@ impl Render for ReaderView {
                 resolved
             }
         };
+        theme.radii = self.corner_style;
         if self.window_bounds_subscription.is_none() {
             self.window_bounds_subscription =
                 Some(cx.observe_window_bounds(window, |this, window, cx| {
