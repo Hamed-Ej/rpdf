@@ -53,8 +53,7 @@ impl Render for ReaderView {
             .as_ref()
             .and_then(palette::Palette::preview)
             .unwrap_or_else(|| self.themes.current(cx.window_appearance()));
-        let mut resolved = Theme::resolve(kind);
-        resolved.radii = self.corner_style;
+        let resolved = Theme::resolve(kind);
         // Keep the taskbar/Alt-Tab icon painted in the palette's accent.
         // The call reports success so a window that is not up yet is retried.
         let icon_key = resolved.icon_key();
@@ -62,6 +61,11 @@ impl Render for ReaderView {
             && crate::platform::set_window_icon(crate::app::WINDOW_TITLE, resolved)
         {
             self.icon_key = Some(icon_key);
+        }
+        if self.window_corners != Some(self.corner_style)
+            && crate::platform::set_window_corners(crate::app::WINDOW_TITLE, self.corner_style)
+        {
+            self.window_corners = Some(self.corner_style);
         }
         let mut theme = match self.theme_anim {
             Some(anim) if !self.reduce_motion => {

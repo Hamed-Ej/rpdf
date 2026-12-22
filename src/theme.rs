@@ -109,14 +109,14 @@ impl CornerStyle {
     }
 
     /// Corner radius for buttons, inputs, menu rows, and palette rows
-    /// (`ControlCornerRadius` = 4px on Windows 11).
+    /// (`RADIUS_CONTROL` = 6px in the Rounded style).
     #[inline]
     pub fn control(self) -> f32 {
         self.scale(RADIUS_CONTROL)
     }
 
     /// Corner radius for menus, popovers, dialogs, and sidebar cards
-    /// (`OverlayCornerRadius` = 8px on Windows 11).
+    /// (`RADIUS_PANEL` = 8px in the Rounded style).
     #[inline]
     pub fn panel(self) -> f32 {
         self.scale(RADIUS_PANEL)

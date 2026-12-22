@@ -424,4 +424,25 @@ mod tests {
         assert_eq!(legacy.highlight_color, HighlightColor::Yellow);
         assert_eq!(legacy.highlights[0].color, HighlightColor::Yellow);
     }
+
+    #[test]
+    fn corner_style_round_trips_and_is_omitted_when_default() {
+        for style in CornerStyle::ALL {
+            let state = SavedState {
+                corner_style: style,
+                ..SavedState::default()
+            };
+            let json = serde_json::to_string(&state).unwrap();
+            if style.is_default() {
+                assert!(!json.contains("corner_style"));
+            } else {
+                assert!(json.contains(&format!(r#""corner_style":"{}""#, style.slug())));
+            }
+            let round: SavedState = serde_json::from_str(&json).unwrap();
+            assert_eq!(round.corner_style, style);
+        }
+        // Files written before the setting existed load with rounded corners.
+        let legacy: SavedState = serde_json::from_str(r#"{"path":"a.pdf","page":2}"#).unwrap();
+        assert_eq!(legacy.corner_style, CornerStyle::Rounded);
+    }
 }

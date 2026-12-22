@@ -11,6 +11,7 @@ enum Command {
     Mode(ReadingMode),
     Theme(ThemeKind),
     Appearance(theme::Appearance),
+    Corners(theme::CornerStyle),
     Zoom(u16),
 }
 
@@ -408,6 +409,14 @@ impl ReaderView {
                 Command::Appearance(mode),
             ));
         }
+        for style in theme::CornerStyle::ALL {
+            entries.push(Entry::new(
+                format!("Corners · {}", style.label()),
+                Icon::Book,
+                "",
+                Command::Corners(style),
+            ));
+        }
         entries
     }
 
@@ -439,6 +448,10 @@ impl ReaderView {
                 window,
                 cx,
             ),
+            Command::Corners(style) => {
+                self.corner_style = style;
+                self.persist_state();
+            }
             Command::Theme(kind) => {
                 let mut next = self.themes;
                 next.select(kind);

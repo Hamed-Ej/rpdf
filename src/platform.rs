@@ -7,9 +7,10 @@
 //! The same module paints the taskbar/Alt-Tab icon in the active palette's
 //! accent colour. GPUI registers one icon per window class at startup (the one
 //! embedded in the executable), so the themed icon is installed with
-//! `WM_SETICON` on the live window.
+//! `WM_SETICON` on the live window. It also matches the window's frame corners to
+//! the chosen corner style.
 
-use crate::theme::Theme;
+use crate::theme::{CornerStyle, Theme};
 
 /// Find the app window by title, verified to belong to this process.
 #[cfg(windows)]
@@ -60,6 +61,39 @@ pub fn hide_window_border(title: &str) {
             size_of::<u32>() as u32,
         );
     }
+}
+
+/// Match the Windows 11 frame corners of the app window to the chosen corner style.
+///
+/// Rounded leaves the decision to Windows (the original behavior), Soft asks for the
+/// small system radius and Square turns rounding off. Older Windows versions ignore
+/// the attribute. Returns whether the window was found, so the call can be retried
+/// on the next frame while the window is not up yet.
+#[cfg(windows)]
+pub fn set_window_corners(title: &str, style: CornerStyle) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUNDSMALL,
+        DwmSetWindowAttribute,
+    };
+
+    let Some(hwnd) = app_window(title) else {
+        return false;
+    };
+
+    let preference = match style {
+        CornerStyle::Rounded => DWMWCP_DEFAULT,
+        CornerStyle::Soft => DWMWCP_ROUNDSMALL,
+        CornerStyle::Square => DWMWCP_DONOTROUND,
+    };
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &preference as *const _ as *const _,
+            size_of_val(&preference) as u32,
+        );
+    }
+    true
 }
 
 /// Install the taskbar and Alt-Tab icon painted in the app theme's accent.
@@ -255,6 +289,11 @@ pub fn hide_window_border(_title: &str) {}
 
 #[cfg(not(windows))]
 pub fn set_window_icon(_title: &str, _theme: Theme) -> bool {
+    true
+}
+
+#[cfg(not(windows))]
+pub fn set_window_corners(_title: &str, _style: CornerStyle) -> bool {
     true
 }
 

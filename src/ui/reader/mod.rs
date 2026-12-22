@@ -1011,6 +1011,8 @@ pub struct ReaderView {
     window_maximized: bool,
     /// Palette the installed window icon was painted for.
     icon_key: Option<(u32, u32)>,
+    /// Corner style last applied to the window frame.
+    window_corners: Option<theme::CornerStyle>,
     /// Repaints when Windows switches light/dark while `Appearance::System` is active.
     appearance_subscription: Option<Subscription>,
 }
@@ -1098,6 +1100,7 @@ impl ReaderView {
             window_bounds_subscription: None,
             window_maximized: false,
             icon_key: None,
+            window_corners: None,
             appearance_subscription: None,
         };
 
