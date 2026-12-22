@@ -613,7 +613,7 @@ impl ReaderView {
                     .pb(px(theme::SPACE_1))
                     .text_size(px(theme::TEXT_CAPTION))
                     .text_color(theme.muted)
-                    .child("Zoom"),
+                    .child(i18n::pick(lang, "Zoom", "Zoom")),
             );
         for percent in ZOOM_PRESETS {
             let scale = percent as f32 / 100.0;
