@@ -11,6 +11,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::document::ReadingMode;
+use crate::i18n::Language;
 use crate::theme::ThemePreferences;
 
 /// How the saved zoom value should be interpreted.
@@ -82,17 +83,6 @@ impl HighlightColor {
         Self::Purple,
         Self::Orange,
     ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Yellow => "Yellow",
-            Self::Green => "Green",
-            Self::Blue => "Blue",
-            Self::Pink => "Pink",
-            Self::Purple => "Purple",
-            Self::Orange => "Orange",
-        }
-    }
 
     pub fn slug(self) -> &'static str {
         match self {
@@ -183,6 +173,9 @@ pub struct SavedState {
     /// App theme selection; omitted for the OS-following System default.
     #[serde(default, skip_serializing_if = "ThemePreferences::is_default")]
     pub theme: ThemePreferences,
+    /// UI language override (`en` or `pt-br`); omitted to follow the OS locale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<Language>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub shortcuts: std::collections::BTreeMap<String, String>,
 }
@@ -207,6 +200,7 @@ impl Default for SavedState {
             highlights: Vec::new(),
             highlight_color: HighlightColor::default(),
             theme: ThemePreferences::default(),
+            language: None,
             shortcuts: Default::default(),
         }
     }
@@ -227,6 +221,11 @@ impl SavedState {
             None if self.night => ReadingMode::Dark,
             None => ReadingMode::Normal,
         }
+    }
+
+    /// The resolved UI language, falling back to the OS locale when unset.
+    pub fn language(&self) -> Language {
+        self.language.unwrap_or_else(Language::detect_system)
     }
 }
 
@@ -338,6 +337,7 @@ mod tests {
             }],
             highlights: Vec::new(),
             highlight_color: HighlightColor::Yellow,
+            language: None,
             shortcuts: Default::default(),
             theme: ThemePreferences {
                 mode: crate::theme::Appearance::Dark,

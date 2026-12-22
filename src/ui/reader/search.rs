@@ -632,7 +632,11 @@ impl ReaderView {
                                 .flex_none()
                                 .whitespace_nowrap()
                                 .text_color(theme.muted)
-                                .child("Search in document..."),
+                                .child(i18n::pick(
+                                    self.language,
+                                    "Search in document...",
+                                    "Pesquisar no documento...",
+                                )),
                         ),
                 )
             })
@@ -701,7 +705,11 @@ impl ReaderView {
                                 })
                                 .child(format!("{}", current.map(|i| i + 1).unwrap_or(0))),
                         )
-                        .child(div().text_color(theme.muted).child("of"))
+                        .child(div().text_color(theme.muted).child(i18n::pick(
+                            self.language,
+                            "of",
+                            "de",
+                        )))
                         .child(div().text_color(theme.muted).child(format!("{total}"))),
                 )
                 .when(scanning, |this| {

@@ -65,15 +65,6 @@ pub enum ReadingMode {
 
 impl ReadingMode {
     pub const ALL: [ReadingMode; 4] = [Self::Normal, Self::Dim, Self::Dark, Self::Sepia];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Normal => "Normal",
-            Self::Dim => "Dim",
-            Self::Dark => "Dark",
-            Self::Sepia => "Sepia",
-        }
-    }
 }
 
 /// One raster tile or thumbnail in light form: premultiplied RGBA, opaque.

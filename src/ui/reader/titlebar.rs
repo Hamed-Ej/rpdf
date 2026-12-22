@@ -81,7 +81,7 @@ impl ReaderView {
                     theme::ICON_SIZE_SMALL,
                     theme.muted,
                 )),
-            "Open a PDF",
+            i18n::pick(self.language, "Open a PDF", "Abrir um PDF"),
             Some(self.shortcuts.hint(Shortcut::OpenDocument)),
             theme,
         )
@@ -204,10 +204,11 @@ impl ReaderView {
     }
 
     fn window_controls(&self, theme: Theme, window: &Window) -> AnyElement {
+        let lang = self.language;
         let (max_icon, max_label) = if window.is_maximized() {
-            (Icon::Restore, "Restore")
+            (Icon::Restore, i18n::pick(lang, "Restore", "Restaurar"))
         } else {
-            (Icon::Maximize, "Maximize")
+            (Icon::Maximize, i18n::pick(lang, "Maximize", "Maximizar"))
         };
         div()
             .flex()
@@ -218,7 +219,7 @@ impl ReaderView {
                 "win-min",
                 Icon::Minimize,
                 WindowControlArea::Min,
-                "Minimize",
+                i18n::pick(lang, "Minimize", "Minimizar"),
                 theme,
             ))
             .child(caption_button(
@@ -232,7 +233,7 @@ impl ReaderView {
                 "win-close",
                 Icon::Close,
                 WindowControlArea::Close,
-                "Close",
+                i18n::pick(lang, "Close", "Fechar"),
                 theme,
             ))
             .into_any_element()

@@ -8,6 +8,7 @@
 
 mod app;
 mod document;
+mod i18n;
 mod platform;
 mod state;
 mod text;
