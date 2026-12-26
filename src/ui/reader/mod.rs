@@ -1516,6 +1516,13 @@ impl ReaderView {
         cx.notify();
     }
 
+    fn set_corner_style(&mut self, style: theme::CornerStyle) {
+        if self.corner_style != style {
+            self.corner_style = style;
+            self.persist_state();
+        }
+    }
+
     fn persist_state(&mut self) {
         let snapshot = self.snapshot_state();
         if self.last_saved.as_ref() == Some(&snapshot) {

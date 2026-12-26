@@ -342,9 +342,7 @@ impl ReaderView {
                                             .h(px(theme::THUMB_BADGE_H))
                                             .min_w(px(28.0))
                                             .px(px(8.0))
-                                            .rounded(px(theme
-                                                .radii
-                                                .pill(theme::THUMB_BADGE_H * 0.5)))
+                                            .rounded(px(theme.radii.pill(theme::THUMB_BADGE_H)))
                                             .when(is_current, |this| {
                                                 this.bg(theme.accent_dim)
                                                     .text_color(theme.accent_text)

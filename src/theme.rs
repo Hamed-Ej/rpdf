@@ -68,7 +68,7 @@ pub enum CornerStyle {
     /// Original default rounded corners defined by rPDF.
     #[default]
     Rounded,
-    /// Slightly rounded corners (standardized to 3px across elements).
+    /// Limit the existing radius to at most 3px.
     Soft,
     /// Crisp 0px square corners.
     Square,
@@ -134,14 +134,10 @@ impl CornerStyle {
         self.scale(4.0)
     }
 
-    /// Corner radius for pill-shaped bars and badges.
+    /// Use half the control height for fully rounded ends.
     #[inline]
-    pub fn pill(self, full: f32) -> f32 {
-        match self {
-            Self::Rounded => full,
-            Self::Soft => 3.0,
-            Self::Square => 0.0,
-        }
+    pub fn pill(self, height: f32) -> f32 {
+        self.scale(height * 0.5)
     }
 }
 
@@ -891,6 +887,24 @@ pub fn highlight_swatch(color: HighlightColor) -> Rgba {
 #[cfg(test)]
 mod theme_tests {
     use super::*;
+
+    #[test]
+    fn corner_styles_preserve_cap_or_remove_radii() {
+        for radius in [
+            1.0,
+            RADIUS_PAGE,
+            RADIUS_CONTROL,
+            RADIUS_PANEL,
+            CONTROL_H / 2.0,
+        ] {
+            assert_eq!(CornerStyle::Rounded.scale(radius), radius);
+            assert_eq!(CornerStyle::Soft.scale(radius), radius.min(3.0));
+            assert_eq!(CornerStyle::Square.scale(radius), 0.0);
+        }
+        assert_eq!(CornerStyle::Rounded.pill(CONTROL_H), CONTROL_H / 2.0);
+        assert_eq!(CornerStyle::Soft.pill(2.0), 1.0);
+        assert_eq!(CornerStyle::Square.pill(CONTROL_H), 0.0);
+    }
 
     #[test]
     fn system_switches_between_saved_palettes() {

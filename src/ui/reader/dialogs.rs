@@ -224,6 +224,7 @@ impl ReaderView {
         }
         let mut corners = div()
             .flex()
+            .flex_1()
             .gap(px(4.0))
             .bg(theme.surface)
             .rounded(px(theme.radii.control()))
@@ -234,12 +235,11 @@ impl ReaderView {
             corners = corners.child(
                 super::chrome::segment(format!("corner-{}", style.slug()), active, theme)
                     .flex_1()
-                    .h(px(26.0))
+                    .h(px(28.0))
                     .text_size(px(theme::TEXT_LABEL))
                     .text_color(if active { theme.accent_text } else { theme.ink })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.corner_style = style;
-                        this.persist_state();
+                        this.set_corner_style(style);
                         cx.notify();
                     }))
                     .child(label),
@@ -276,7 +276,7 @@ impl ReaderView {
                     .mt(px(-8.0 * (1.0 - fade)))
                     .flex()
                     .flex_col()
-                    .gap(px(theme::SPACE_3))
+                    .gap(px(theme::SPACE_2))
                     .p(px(theme::SPACE_4))
                     .rounded(px(theme.radii.panel()))
                     .bg(theme.surface_raised)
@@ -339,16 +339,17 @@ impl ReaderView {
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap(px(4.0))
+                            .items_center()
+                            .gap(px(theme::SPACE_3))
                             .border_t_1()
                             .border_color(theme.hairline)
                             .pt(px(theme::SPACE_2))
                             .child(
                                 div()
+                                    .w(px(100.0))
                                     .pl(px(theme::SPACE_2))
                                     .text_size(px(theme::TEXT_LABEL))
-                                    .text_color(theme.muted)
+                                    .text_color(theme.ink)
                                     .child("Corners"),
                             )
                             .child(corners),

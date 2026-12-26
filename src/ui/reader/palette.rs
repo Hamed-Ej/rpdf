@@ -448,10 +448,7 @@ impl ReaderView {
                 window,
                 cx,
             ),
-            Command::Corners(style) => {
-                self.corner_style = style;
-                self.persist_state();
-            }
+            Command::Corners(style) => self.set_corner_style(style),
             Command::Theme(kind) => {
                 let mut next = self.themes;
                 next.select(kind);

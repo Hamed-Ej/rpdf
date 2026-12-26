@@ -757,7 +757,7 @@ impl ReaderView {
             .justify_center()
             .size(px(18.0))
             .flex_none()
-            .rounded(px(theme.radii.pill(9.0)))
+            .rounded(px(theme.radii.pill(18.0)))
             .text_size(px(10.0))
             .text_color(theme.muted)
             .cursor_pointer()
@@ -787,7 +787,7 @@ impl ReaderView {
             .max_w(px(if has_query { 320.0 } else { 220.0 }))
             .pl(px(theme::SPACE_3))
             .pr(px(theme::SPACE_2))
-            .rounded(px(theme.radii.pill(theme::CONTROL_H * 0.5)))
+            .rounded(px(theme.radii.pill(theme::CONTROL_H)))
             .bg(theme.surface)
             .border_1()
             .border_color(if focused {
