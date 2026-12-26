@@ -24,7 +24,7 @@ impl ReaderView {
                             .items_center()
                             .justify_center()
                             .size(px(44.0))
-                            .rounded(px(12.0))
+                            .rounded(px(theme.radii.scale(12.0)))
                             .bg(theme.surface_raised)
                             .child(Icon::element(Icon::Book, 23.0, theme.ink)),
                     )
@@ -50,7 +50,7 @@ impl ReaderView {
                     .gap(px(theme::SPACE_2))
                     .h(px(theme::CONTROL_H))
                     .px(px(theme::SPACE_3))
-                    .rounded(px(theme::RADIUS_CONTROL))
+                    .rounded(px(theme.radii.control()))
                     .bg(theme.accent)
                     .text_size(px(theme::TEXT_LABEL))
                     .font_weight(FontWeight::MEDIUM)
@@ -64,6 +64,7 @@ impl ReaderView {
                     .child(super::chrome::kbd(
                         self.shortcuts.hint(Shortcut::OpenDocument),
                         theme.accent_ink,
+                        theme.radii,
                     )),
             )
             .child(super::chrome::commands_button(
@@ -127,7 +128,7 @@ impl ReaderView {
             .px(px(theme::SPACE_2))
             .flex_1()
             .min_w(px(0.0))
-            .rounded(px(theme::RADIUS_CONTROL))
+            .rounded(px(theme.radii.control()))
             .text_size(px(theme::TEXT_LABEL))
             .text_color(theme.ink)
             .cursor_pointer()
@@ -194,7 +195,7 @@ impl ReaderView {
             .flex()
             .gap(px(4.0))
             .bg(theme.surface)
-            .rounded(px(theme::RADIUS_CONTROL))
+            .rounded(px(theme.radii.control()))
             .p(px(3.0));
         for (mode, label) in [
             (Appearance::System, "System"),
@@ -217,6 +218,29 @@ impl ReaderView {
                             window,
                             cx,
                         );
+                    }))
+                    .child(label),
+            );
+        }
+        let mut corners = div()
+            .flex()
+            .flex_1()
+            .gap(px(4.0))
+            .bg(theme.surface)
+            .rounded(px(theme.radii.control()))
+            .p(px(3.0));
+        for style in theme::CornerStyle::ALL {
+            let label = style.label();
+            let active = self.corner_style == style;
+            corners = corners.child(
+                super::chrome::segment(format!("corner-{}", style.slug()), active, theme)
+                    .flex_1()
+                    .h(px(28.0))
+                    .text_size(px(theme::TEXT_LABEL))
+                    .text_color(if active { theme.accent_text } else { theme.ink })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_corner_style(style);
+                        cx.notify();
                     }))
                     .child(label),
             );
@@ -252,9 +276,9 @@ impl ReaderView {
                     .mt(px(-8.0 * (1.0 - fade)))
                     .flex()
                     .flex_col()
-                    .gap(px(theme::SPACE_3))
+                    .gap(px(theme::SPACE_2))
                     .p(px(theme::SPACE_4))
-                    .rounded(px(theme::RADIUS_PANEL))
+                    .rounded(px(theme.radii.panel()))
                     .bg(theme.surface_raised)
                     .border_1()
                     .border_color(theme.hairline)
@@ -286,7 +310,7 @@ impl ReaderView {
                                     .justify_center()
                                     .size(px(24.0))
                                     .flex_none()
-                                    .rounded(px(6.0))
+                                    .rounded(px(theme.radii.control()))
                                     .text_color(theme.muted)
                                     .cursor_pointer()
                                     .hover(move |style| style.bg(theme.hover).text_color(theme.ink))
@@ -312,6 +336,24 @@ impl ReaderView {
                             .child(div().flex_1().pl(px(theme::SPACE_2)).child("Light theme")),
                     )
                     .child(families)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(theme::SPACE_3))
+                            .border_t_1()
+                            .border_color(theme.hairline)
+                            .pt(px(theme::SPACE_2))
+                            .child(
+                                div()
+                                    .w(px(100.0))
+                                    .pl(px(theme::SPACE_2))
+                                    .text_size(px(theme::TEXT_LABEL))
+                                    .text_color(theme.ink)
+                                    .child("Corners"),
+                            )
+                            .child(corners),
+                    )
                     .child(
                         div()
                             .flex()
@@ -374,7 +416,7 @@ impl ReaderView {
                     .flex_col()
                     .gap(px(theme::SPACE_3))
                     .p(px(theme::SPACE_4))
-                    .rounded(px(theme::RADIUS_PANEL))
+                    .rounded(px(theme.radii.panel()))
                     .bg(theme.surface_raised)
                     .border_1()
                     .border_color(theme.hairline)
@@ -391,7 +433,7 @@ impl ReaderView {
                         div()
                             .px(px(theme::SPACE_3))
                             .py(px(theme::SPACE_2))
-                            .rounded(px(theme::RADIUS_CONTROL))
+                            .rounded(px(theme.radii.control()))
                             .bg(theme.sidebar)
                             .border_1()
                             .border_color(theme.hairline)
@@ -423,7 +465,7 @@ impl ReaderView {
                                     .justify_center()
                                     .h(px(theme::CONTROL_H))
                                     .px(px(theme::SPACE_4))
-                                    .rounded(px(theme::RADIUS_CONTROL))
+                                    .rounded(px(theme.radii.control()))
                                     .bg(theme.accent)
                                     .text_size(px(theme::TEXT_LABEL))
                                     .font_weight(FontWeight::MEDIUM)
@@ -464,7 +506,7 @@ impl ReaderView {
                     .max_w(px(560.0))
                     .px(px(theme::SPACE_3))
                     .py(px(theme::SPACE_2))
-                    .rounded(px(theme::RADIUS_PANEL))
+                    .rounded(px(theme.radii.panel()))
                     .bg(theme.surface_raised)
                     .border_1()
                     .border_color(theme.hairline)
@@ -487,7 +529,7 @@ impl ReaderView {
                             .justify_center()
                             .size(px(18.0))
                             .flex_none()
-                            .rounded(px(4.0))
+                            .rounded(px(theme.radii.small()))
                             .text_color(theme.muted)
                             .cursor_pointer()
                             .hover(move |style| style.bg(theme.hover).text_color(theme.ink))

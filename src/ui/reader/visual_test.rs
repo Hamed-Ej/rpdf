@@ -35,6 +35,8 @@ async fn capture_reader(
         "status",
         "more",
         "settings",
+        "square-settings",
+        "soft-settings",
         "shortcuts",
         "record",
         "conflict",
@@ -96,7 +98,11 @@ async fn capture_reader(
             "compact" | "dismissed" => &["ctrl-k"],
             "commands" => &["escape"],
             "filter" => &["t", "h", "e", "m", "e", "down", "down", "enter"],
-            "settings" => &["escape"],
+            "settings" => &["escape", "ctrl-k", "s", "q", "u", "a", "r", "e", "enter"],
+            "square-settings" => &["escape", "ctrl-k", "s", "o", "f", "t", "enter"],
+            "soft-settings" => &[
+                "escape", "ctrl-k", "r", "o", "u", "n", "d", "e", "d", "enter",
+            ],
             "record" => &["ctrl-f"],
             "conflict" => &["enter"],
             "overwritten" => &["ctrl-p"],
@@ -188,7 +194,24 @@ async fn capture_reader(
                     reader.settings_open = true;
                     cx.notify();
                 }
-                "settings" => reader.edit_shortcuts(window, cx),
+                "settings" | "square-settings" | "soft-settings" => {
+                    let expected = match name {
+                        "settings" => theme::CornerStyle::Square,
+                        "square-settings" => theme::CornerStyle::Soft,
+                        _ => theme::CornerStyle::Rounded,
+                    };
+                    anyhow::ensure!(
+                        reader.palette.is_none()
+                            && reader.snapshot_state().corner_style == expected,
+                        "Corner command did not select {expected:?}"
+                    );
+                    if expected == theme::CornerStyle::Rounded {
+                        reader.edit_shortcuts(window, cx);
+                    } else {
+                        reader.settings_open = true;
+                        cx.notify();
+                    }
+                }
                 "shortcuts" => {
                     reader.shortcut_editor.as_mut().unwrap().recording =
                         Some(Shortcut::OpenPalette);

@@ -37,7 +37,7 @@ impl ReaderView {
                     .justify_center()
                     .size(px(22.0))
                     .flex_none()
-                    .rounded(px(6.0))
+                    .rounded(px(theme.radii.control()))
                     .bg(theme.accent)
                     .child(Icon::element(Icon::Book, 13.0, theme.accent_ink)),
             )
@@ -71,7 +71,7 @@ impl ReaderView {
                 .justify_center()
                 .size(px(26.0))
                 .flex_none()
-                .rounded(px(6.0))
+                .rounded(px(theme.radii.control()))
                 .text_color(theme.muted)
                 .cursor_pointer()
                 .hover(move |style| style.bg(theme.hover).text_color(theme.ink))
@@ -125,7 +125,7 @@ impl ReaderView {
             .justify_center()
             .size(px(18.0))
             .flex_none()
-            .rounded(px(4.0))
+            .rounded(px(theme.radii.small()))
             .bg(theme.pdf_badge)
             .child(Icon::element(Icon::FileText, 11.0, theme.accent_ink));
 
@@ -136,7 +136,7 @@ impl ReaderView {
             .justify_center()
             .size(px(16.0))
             .flex_none()
-            .rounded(px(4.0))
+            .rounded(px(theme.radii.small()))
             .text_color(theme.muted)
             .opacity(if selected || hovered { 1.0 } else { 0.0 })
             .child(Icon::element(Icon::Close, 11.0, theme.muted));
@@ -163,7 +163,7 @@ impl ReaderView {
             .pr(px(theme::SPACE_1))
             .max_w(px(200.0))
             .flex_none()
-            .rounded(px(7.0))
+            .rounded(px(theme.radii.scale(7.0)))
             .text_size(px(theme::TEXT_TAB))
             .font_weight(if selected {
                 FontWeight::MEDIUM

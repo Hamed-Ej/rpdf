@@ -27,7 +27,7 @@ impl Render for TipView {
             .gap(px(theme::SPACE_3))
             .px(px(theme::SPACE_2))
             .py(px(4.0))
-            .rounded(px(theme::RADIUS_CONTROL))
+            .rounded(px(theme.radii.control()))
             .bg(theme.surface_raised)
             .border_1()
             .border_color(theme.hairline)
@@ -35,7 +35,7 @@ impl Render for TipView {
             .text_size(px(theme::TEXT_CAPTION))
             .child(div().text_color(theme.ink).child(self.label.clone()))
             .when_some(self.shortcut.clone(), |this, shortcut| {
-                this.child(kbd(shortcut, theme.muted))
+                this.child(kbd(shortcut, theme.muted, theme.radii))
             })
     }
 }
@@ -121,7 +121,7 @@ fn icon_button_impl(
         .w(px(theme::CONTROL_W))
         .h(px(theme::CONTROL_H))
         .flex_none()
-        .rounded(px(theme::RADIUS_CONTROL))
+        .rounded(px(theme.radii.control()))
         .text_color(color)
         .child(Icon::element(icon, theme::ICON_SIZE, color));
     if active {
@@ -214,7 +214,7 @@ pub fn text_button(
         .h(px(theme::CONTROL_H))
         .px(px(theme::SPACE_3))
         .flex_none()
-        .rounded(px(theme::RADIUS_CONTROL))
+        .rounded(px(theme.radii.control()))
         .text_size(px(theme::TEXT_LABEL))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.ink)
@@ -231,7 +231,7 @@ pub fn caret_bar(theme: Theme) -> AnyElement {
         .flex_none()
         .w(px(1.5))
         .h(px(14.0))
-        .rounded(px(1.0))
+        .rounded(px(theme.radii.scale(1.0)))
         .bg(theme.accent)
         .into_any_element()
 }
@@ -253,7 +253,7 @@ pub fn step_button(
         .justify_center()
         .size(px(24.0))
         .flex_none()
-        .rounded(px(6.0))
+        .rounded(px(theme.radii.control()))
         .text_color(color)
         .child(Icon::element(icon, 14.0, color));
     if enabled {
@@ -266,11 +266,11 @@ pub fn step_button(
     }
 }
 
-pub(super) fn kbd(label: impl Into<SharedString>, ink: Rgba) -> Div {
+pub(super) fn kbd(label: impl Into<SharedString>, ink: Rgba, radii: theme::CornerStyle) -> Div {
     let label: SharedString = label.into();
     div()
         .flex_none()
-        .rounded(px(4.0))
+        .rounded(px(radii.small()))
         .border_1()
         .border_color(Rgba { a: 0.28, ..ink })
         .px(px(5.0))
@@ -293,7 +293,7 @@ pub(super) fn commands_button(
         .gap(px(8.0))
         .h(px(theme::CONTROL_H))
         .px(px(8.0))
-        .rounded(px(theme::RADIUS_CONTROL))
+        .rounded(px(theme.radii.control()))
         .text_size(px(theme::TEXT_LABEL))
         .text_color(theme.ink)
         .cursor_pointer()
@@ -301,14 +301,14 @@ pub(super) fn commands_button(
         .active(move |s| s.bg(theme.pressed))
         .on_click(click)
         .child("Commands")
-        .child(kbd(shortcut, theme.muted))
+        .child(kbd(shortcut, theme.muted, theme.radii))
 }
 
 pub(super) fn popover(theme: Theme) -> Div {
     div()
         .flex()
         .flex_col()
-        .rounded(px(theme::RADIUS_PANEL))
+        .rounded(px(theme.radii.panel()))
         .bg(theme.surface_raised)
         .border_1()
         .border_color(theme.hairline)
@@ -323,7 +323,7 @@ pub(super) fn segment(id: impl Into<ElementId>, active: bool, theme: Theme) -> S
         .items_center()
         .justify_center()
         .min_w(px(0.0))
-        .rounded(px(theme::RADIUS_CONTROL))
+        .rounded(px(theme.radii.control()))
         .cursor_pointer()
         .when(active, |d| d.bg(theme.accent_dim))
         .when(!active, |d| d.hover(move |s| s.bg(theme.hover)))
