@@ -49,11 +49,13 @@ rPDF opens each PDF in its own tab. Press **Ctrl+K** to find a command, switch d
 
 In Settings, choose **System** to follow Windows with separate dark and light themes. Graphite and Zinc are the defaults. Choose Ember for the original warm colours. Select **Dark** or **Light** to pin one appearance.
 
+Choose **Rounded**, **Soft** or **Square** in **Settings → Corners**. You can also press **Ctrl+K** and type `corners`. rPDF remembers your choice across restarts and theme changes.
+
 ## Installation
 
 ### Option 1 — Windows Installer
 
-Download **`rPDF-Setup-0.0.4.exe`** from the [latest release](https://github.com/Hamed-Ej/rpdf/releases/latest) and run it.
+Download **`rPDF-Setup-0.0.5.exe`** from the [latest release](https://github.com/Hamed-Ej/rpdf/releases/latest) and run it.
 
 - Installs per-user to `%LOCALAPPDATA%\Programs\rPDF` — no administrator prompt required.
 - Adds a **Start Menu** shortcut and an optional **Desktop** shortcut.
@@ -119,7 +121,7 @@ To package the installer yourself, install [Inno Setup 6](https://jrsoftware.org
 powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 ```
 
-This produces `dist\rPDF-Setup-0.0.4.exe`. If `ISCC.exe` is not on `PATH` or in a standard install location, set `ISCC_PATH`.
+This produces `dist\rPDF-Setup-0.0.5.exe`. If `ISCC.exe` is not on `PATH` or in a standard install location, set `ISCC_PATH`.
 
 ### Automated releases
 
@@ -129,8 +131,8 @@ This produces `dist\rPDF-Setup-0.0.4.exe`. If `ISCC.exe` is not on `PATH` or in 
 To cut a release, update the version in `Cargo.toml`, add `docs/releases/vX.Y.Z.md`, commit, then tag and push:
 
 ```powershell
-git tag v0.0.4
-git push origin v0.0.4
+git tag v0.0.5
+git push origin v0.0.5
 ```
 
 > **Windows build notes**
@@ -252,7 +254,8 @@ docs/
 │   ├── v0.0.1.md        release notes for v0.0.1
 │   ├── v0.0.2.md        release notes for v0.0.2
 │   ├── v0.0.3.md        release notes for v0.0.3
-│   └── v0.0.4.md        release notes for v0.0.4
+│   ├── v0.0.4.md        release notes for v0.0.4
+│   └── v0.0.5.md        release notes for v0.0.5
 └── design/
     ├── commands.png     command palette
     ├── theme-preview.png  theme picker
@@ -262,7 +265,7 @@ installer/
 tools/
 ├── bin/fxc.exe          prebuilt shader-compiler shim
 ├── setup.ps1            rebuilds the fxc shim
-├── build-installer.ps1  builds release + dist\rPDF-Setup-0.0.4.exe
+├── build-installer.ps1  builds release + dist\rPDF-Setup-0.0.5.exe
 └── fxc-shim/            `fxc.exe` replacement for machines without the Windows SDK
 sample.pdf               five-page demo document used by the tests
 ```
